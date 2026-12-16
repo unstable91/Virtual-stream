@@ -17,7 +17,8 @@ public final class DesktopConnection implements Closeable {
 
     private static final int DEVICE_NAME_FIELD_LENGTH = 64;
 
-    private static final String SOCKET_NAME_PREFIX = "scrcpy";
+    // UnstableVS: own socket namespace so a concurrently running upstream scrcpy never collides
+    private static final String SOCKET_NAME_PREFIX = "uvs";
 
     private static final int SEND_TIMEOUT_MS = 10000;
 
@@ -48,7 +49,7 @@ public final class DesktopConnection implements Closeable {
 
     private static String getSocketName(int scid) {
         if (scid == -1) {
-            // If no SCID is set, use "scrcpy" to simplify using scrcpy-server alone
+            // If no SCID is set, use "uvs" to simplify using the server alone
             return SOCKET_NAME_PREFIX;
         }
 

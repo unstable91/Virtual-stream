@@ -1,0 +1,6 @@
+rootProject.name = 'unstablevs-android'
+
+// Shell-privileged DEX server (vendored scrcpy-server fork), executed via `app_process`
+include ':server'
+// Lightweight companion APK (notifications, FileProvider, share trampoline)
+include ':companion'

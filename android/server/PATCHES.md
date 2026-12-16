@@ -1,0 +1,26 @@
+# Patches applied on top of upstream scrcpy-server
+
+Upstream: https://github.com/Genymobile/scrcpy, tag **v5.1** (`server/` directory), Apache-2.0.
+
+The first commit touching this directory ("Vendor scrcpy-server v5.1 ...") is a pristine copy.
+Every later change is listed here so the fork can be rebased onto new upstream tags.
+
+| # | File | Change | Reason |
+|---|------|--------|--------|
+| 1 | `src/main/java/com/genymobile/scrcpy/device/DesktopConnection.java` | `SOCKET_NAME_PREFIX` `"scrcpy"` → `"uvs"` | Own abstract-socket namespace (`uvs_<scid>`), no collision with a concurrently running upstream scrcpy |
+| 2 | `build.gradle` | `versionName "5.1"` → `"uvs-5.1"` | The server verifies the client version string; makes the fork's protocol identity explicit |
+| 3 | `meson.build`, `build_without_gradle.sh`, `scripts/build-wrapper.sh` | removed | Only used by scrcpy's meson build; we build with Gradle |
+
+## Planned (M2+)
+
+- `list_apps` variant that also emits icons (PNG, base64) for the tray dock.
+- Multi-display mode: one server process driving several virtual displays over a multiplexed connection (6 GB RAM devices).
+- Share trampoline support (`am start --display <id>` helper) for drag-and-drop.
+
+## Rebasing onto a new upstream tag
+
+```powershell
+git clone --depth 1 --branch vX.Y https://github.com/Genymobile/scrcpy.git $env:TEMP\scrcpy
+# replace android/server with the new upstream copy, commit as "Vendor scrcpy-server vX.Y"
+# then re-apply the patches above and bump UVS_SERVER_VERSION in desktop/uvs-app/build.rs
+```

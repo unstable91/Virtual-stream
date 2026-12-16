@@ -1,0 +1,22 @@
+// Top-level build file for the UnstableVS Android components.
+// Mirrors upstream scrcpy's root build.gradle so the vendored server builds unchanged.
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.5.3'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    tasks.withType(JavaCompile).configureEach {
+        options.compilerArgs << "-Xlint:deprecation"
+    }
+}
