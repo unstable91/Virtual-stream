@@ -240,11 +240,14 @@ pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
     };
 
     if hash_ok && installed {
-        // Ensure notification listener remains enabled.
+        // Ensure notification listener & real Android AppWidgetHost binding remain granted.
         let _ = adb
             .shell_exec(
                 serial,
-                &format!("cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null"),
+                &format!(
+                    "cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null; \
+                     appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"
+                ),
             )
             .await;
         debug!(serial, "uvs-companion.apk already installed & up to date");
@@ -278,7 +281,10 @@ pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
             let _ = adb
                 .shell_exec(
                     serial,
-                    &format!("cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null"),
+                    &format!(
+                        "cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null; \
+                         appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"
+                    ),
                 )
                 .await;
             info!(
