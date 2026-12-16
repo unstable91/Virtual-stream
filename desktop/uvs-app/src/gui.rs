@@ -30,7 +30,7 @@ use crate::config::AppConfig;
 use crate::icons::{
     CachedApp, icon_ico_path, icon_png_path, load_cached_apps, parse_and_cache_apps,
 };
-use crate::notifications::{PhoneSnapshot, fetch_phone_snapshot};
+use crate::notifications::{PhoneSnapshot, QuickAction, fetch_phone_snapshot, run_quick_action};
 use crate::session::{LaunchOptions, SessionHost, run_server_query, run_window_session};
 
 enum UiUpdate {
@@ -65,6 +65,8 @@ struct GuiState {
     auto_started_once: bool,
     apps_synced_for_serial: Option<String>,
     ever_had_window: bool,
+    vol_cur: i32,
+    vol_max: i32,
     config: AppConfig,
 }
 
@@ -84,6 +86,8 @@ impl GuiState {
             auto_started_once: false,
             apps_synced_for_serial: None,
             ever_had_window: false,
+            vol_cur: 8,
+            vol_max: 16,
             config,
         }
     }
@@ -893,6 +897,47 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     }
 
     {
+        let rt = rt.clone();
+        let adb = adb.clone();
+        let state = state.clone();
+        let ui_tx = ui_tx.clone();
+        dock.on_quick_control(move |kind, val| {
+            let (serial_opt, action) = {
+                let mut st = state.borrow_mut();
+                let act = match kind.as_str() {
+                    "wifi" => Some(QuickAction::SetWifi(val != 0)),
+                    "data" => Some(QuickAction::SetMobileData(val != 0)),
+                    "bluetooth" => Some(QuickAction::SetBluetooth(val != 0)),
+                    "dnd" => Some(QuickAction::SetDnd(val != 0)),
+                    "rotate" => Some(QuickAction::SetAutoRotate(val != 0)),
+                    "vol_delta" => {
+                        let step = (st.vol_max / 8).max(1);
+                        let next = (st.vol_cur + val * step).clamp(0, st.vol_max);
+                        st.vol_cur = next;
+                        Some(QuickAction::SetVolumeStep(next))
+                    }
+                    "brightness" => Some(QuickAction::SetBrightnessPct(val)),
+                    "media_prev" => Some(QuickAction::MediaPrev),
+                    "media_play" => Some(QuickAction::MediaPlayPause),
+                    "media_next" => Some(QuickAction::MediaNext),
+                    _ => None,
+                };
+                (st.active_serial.clone(), act)
+            };
+            if let (Some(serial), Some(act)) = (serial_opt, action) {
+                let adb = adb.clone();
+                let ui_tx = ui_tx.clone();
+                rt.spawn(async move {
+                    run_quick_action(&adb, &serial, act).await;
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    let snap = fetch_phone_snapshot(&adb, &serial).await;
+                    let _ = ui_tx.send(UiUpdate::SnapshotLoaded(snap));
+                });
+            }
+        });
+    }
+
+    {
         let host = host.clone();
         let refresh_grid = refresh_grid.clone();
         dock.on_close_all_windows(move || {
@@ -1130,7 +1175,24 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                                 .unwrap_or_else(|| d.get_device_detail().to_string()),
                         ));
 
+                        d.set_ctrl_wifi(snap.controls.wifi_on);
+                        d.set_ctrl_mobile_data(snap.controls.mobile_data_on);
+                        d.set_ctrl_bluetooth(snap.controls.bluetooth_on);
+                        d.set_ctrl_dnd(snap.controls.dnd_on);
+                        d.set_ctrl_auto_rotate(snap.controls.auto_rotate_on);
+                        let vol_pct = if snap.controls.volume_max > 0 {
+                            ((snap.controls.volume_cur as f32 / snap.controls.volume_max as f32)
+                                * 100.0)
+                                .round() as i32
+                        } else {
+                            0
+                        };
+                        d.set_ctrl_volume_pct(vol_pct);
+                        d.set_ctrl_brightness_pct(snap.controls.brightness_pct);
+
                         let mut st = state.borrow_mut();
+                        st.vol_cur = snap.controls.volume_cur;
+                        st.vol_max = snap.controls.volume_max.max(1);
                         let items: Vec<NotificationItem> = snap
                             .notifications
                             .into_iter()

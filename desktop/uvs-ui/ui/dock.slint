@@ -279,10 +279,17 @@ export component DockWindow inherits Window {
     in-out property <string> status_text: "Ready";
     in-out property <int> active_windows: 0;
 
-    // Live Widgets & Notifications (Tab 3)
+    // Live Widgets, Control Center & Notifications (Tab 3)
     in-out property <string> battery_text: "--%";
     in-out property <string> battery_sub: "Battery";
     in-out property <string> weather_text: "No weather widget active";
+    in-out property <bool> ctrl_wifi: false;
+    in-out property <bool> ctrl_mobile_data: false;
+    in-out property <bool> ctrl_bluetooth: false;
+    in-out property <bool> ctrl_dnd: false;
+    in-out property <bool> ctrl_auto_rotate: false;
+    in-out property <int> ctrl_volume_pct: 50;
+    in-out property <int> ctrl_brightness_pct: 50;
     in-out property <[NotificationItem]> notifications: [];
 
     // Stream Settings
@@ -328,6 +335,7 @@ export component DockWindow inherits Window {
     callback manual_pair(string, string);
     callback refresh_notifications();
     callback open_notification_app(string);
+    callback quick_control(string, int);
     callback close_all_windows();
     callback hide_window();
 
@@ -468,25 +476,25 @@ export component DockWindow inherits Window {
 
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 68px;
+                    height: 60px;
                     border-radius: 12px;
                     background: #171B26;
                     border-width: 1px;
                     border-color: #263044;
                     VerticalLayout {
-                        padding: 10px;
+                        padding: 8px;
                         spacing: 2px;
                         alignment: center;
                         Text {
                             text: battery_text;
                             color: #34D399;
-                            font-size: 20px;
+                            font-size: 18px;
                             font-weight: 700;
                         }
                         Text {
                             text: battery_sub;
                             color: #9CA3AF;
-                            font-size: 11px;
+                            font-size: 10px;
                             overflow: elide;
                         }
                     }
@@ -494,14 +502,14 @@ export component DockWindow inherits Window {
 
                 Rectangle {
                     horizontal-stretch: 2;
-                    height: 68px;
+                    height: 60px;
                     border-radius: 12px;
                     background: #171B26;
                     border-width: 1px;
                     border-color: #263044;
                     VerticalLayout {
-                        padding: 10px;
-                        spacing: 3px;
+                        padding: 8px;
+                        spacing: 2px;
                         alignment: center;
                         Text {
                             text: "Phone Status & Weather";
@@ -512,9 +520,178 @@ export component DockWindow inherits Window {
                         Text {
                             text: weather_text;
                             color: #F3F4F6;
-                            font-size: 12px;
+                            font-size: 11px;
                             font-weight: 500;
-                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // Phone Control Center — Quick Settings Tiles
+            HorizontalLayout {
+                spacing: 6px;
+                SegBtn {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    label: ctrl_wifi ? "📶 Wi-Fi On" : "📶 Wi-Fi";
+                    selected: ctrl_wifi;
+                    clicked => {
+                        ctrl_wifi = !ctrl_wifi;
+                        root.quick_control("wifi", ctrl_wifi ? 1 : 0);
+                    }
+                }
+                SegBtn {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    label: ctrl_mobile_data ? "📡 5G On" : "📡 Data";
+                    selected: ctrl_mobile_data;
+                    clicked => {
+                        ctrl_mobile_data = !ctrl_mobile_data;
+                        root.quick_control("data", ctrl_mobile_data ? 1 : 0);
+                    }
+                }
+                SegBtn {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    label: ctrl_bluetooth ? "ᛒ BT On" : "ᛒ BT";
+                    selected: ctrl_bluetooth;
+                    clicked => {
+                        ctrl_bluetooth = !ctrl_bluetooth;
+                        root.quick_control("bluetooth", ctrl_bluetooth ? 1 : 0);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                SegBtn {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    label: ctrl_dnd ? "🌙 DND On" : "🌙 DND";
+                    selected: ctrl_dnd;
+                    clicked => {
+                        ctrl_dnd = !ctrl_dnd;
+                        root.quick_control("dnd", ctrl_dnd ? 1 : 0);
+                    }
+                }
+                SegBtn {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    label: ctrl_auto_rotate ? "↻ Rotate On" : "↻ Rotate";
+                    selected: ctrl_auto_rotate;
+                    clicked => {
+                        ctrl_auto_rotate = !ctrl_auto_rotate;
+                        root.quick_control("rotate", ctrl_auto_rotate ? 1 : 0);
+                    }
+                }
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        label: "⏮";
+                        clicked => { root.quick_control("media_prev", 0); }
+                    }
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        label: "⏯";
+                        accent: true;
+                        clicked => { root.quick_control("media_play", 0); }
+                    }
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        label: "⏭";
+                        clicked => { root.quick_control("media_next", 0); }
+                    }
+                }
+            }
+
+            // Volume & Brightness Sliders
+            HorizontalLayout {
+                spacing: 6px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    border-radius: 10px;
+                    background: #171B26;
+                    border-width: 1px;
+                    border-color: #263044;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        alignment: space-between;
+                        Text {
+                            text: "🔊 " + ctrl_volume_pct + "%";
+                            color: #E5E7EB;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: end;
+                            ActionBtn {
+                                label: "−";
+                                min-width: 28px;
+                                height: 26px;
+                                clicked => { root.quick_control("vol_delta", -1); }
+                            }
+                            ActionBtn {
+                                label: "+";
+                                min-width: 28px;
+                                height: 26px;
+                                clicked => { root.quick_control("vol_delta", 1); }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    border-radius: 10px;
+                    background: #171B26;
+                    border-width: 1px;
+                    border-color: #263044;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        alignment: space-between;
+                        Text {
+                            text: "☀ " + ctrl_brightness_pct + "%";
+                            color: #E5E7EB;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: end;
+                            ActionBtn {
+                                label: "−";
+                                min-width: 28px;
+                                height: 26px;
+                                clicked => {
+                                    ctrl_brightness_pct = max(5, ctrl_brightness_pct - 15);
+                                    root.quick_control("brightness", ctrl_brightness_pct);
+                                }
+                            }
+                            ActionBtn {
+                                label: "+";
+                                min-width: 28px;
+                                height: 26px;
+                                clicked => {
+                                    ctrl_brightness_pct = min(100, ctrl_brightness_pct + 15);
+                                    root.quick_control("brightness", ctrl_brightness_pct);
+                                }
+                            }
                         }
                     }
                 }

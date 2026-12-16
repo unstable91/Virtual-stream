@@ -20,18 +20,128 @@ pub struct PhoneWidgets {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct PhoneControls {
+    pub wifi_on: bool,
+    pub mobile_data_on: bool,
+    pub bluetooth_on: bool,
+    pub dnd_on: bool,
+    pub auto_rotate_on: bool,
+    pub volume_cur: i32,
+    pub volume_max: i32,
+    pub brightness_raw: i32,
+    pub brightness_pct: i32,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct PhoneSnapshot {
     pub widgets: PhoneWidgets,
+    pub controls: PhoneControls,
     pub notifications: Vec<PhoneNotification>,
 }
 
-/// Fetch live battery/widget stats and active Android notifications over ADB shell.
+/// Interactive Quick Settings actions executed directly on the phone over ADB shell.
+#[derive(Debug, Clone, Copy)]
+pub enum QuickAction {
+    SetWifi(bool),
+    SetMobileData(bool),
+    SetBluetooth(bool),
+    SetDnd(bool),
+    SetAutoRotate(bool),
+    SetVolumeStep(i32),
+    SetBrightnessPct(i32),
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+}
+
+/// Execute a phone Control Center toggle, slider adjustment, or media key over ADB shell.
+pub async fn run_quick_action(adb: &AdbClient, serial: &str, action: QuickAction) {
+    let cmd = match action {
+        QuickAction::SetWifi(on) => {
+            if on {
+                "svc wifi enable".to_string()
+            } else {
+                "svc wifi disable".to_string()
+            }
+        }
+        QuickAction::SetMobileData(on) => {
+            if on {
+                "svc data enable".to_string()
+            } else {
+                "svc data disable".to_string()
+            }
+        }
+        QuickAction::SetBluetooth(on) => {
+            if on {
+                "svc bluetooth enable".to_string()
+            } else {
+                "svc bluetooth disable".to_string()
+            }
+        }
+        QuickAction::SetDnd(on) => {
+            if on {
+                "cmd notification set_dnd on".to_string()
+            } else {
+                "cmd notification set_dnd off".to_string()
+            }
+        }
+        QuickAction::SetAutoRotate(on) => {
+            format!(
+                "settings put system accelerometer_rotation {}",
+                if on { 1 } else { 0 }
+            )
+        }
+        QuickAction::SetVolumeStep(step) => {
+            format!(
+                "cmd media_session volume --stream 3 --set {}",
+                step.clamp(0, 30)
+            )
+        }
+        QuickAction::SetBrightnessPct(pct) => {
+            // Detect whether device uses 8-bit (0..255) or high-bit Oplus/MTK (0..16383) brightness.
+            let p = pct.clamp(5, 100);
+            let cur_raw = adb
+                .shell_exec(serial, "settings get system screen_brightness")
+                .await
+                .ok()
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .trim()
+                        .parse::<i32>()
+                        .ok()
+                })
+                .unwrap_or(128);
+            let max_raw = if cur_raw > 255 { 16383 } else { 255 };
+            let target = ((max_raw as f32) * (p as f32 / 100.0)).round() as i32;
+            format!("settings put system screen_brightness {target}")
+        }
+        QuickAction::MediaPrev => "input keyevent 88".to_string(),
+        QuickAction::MediaPlayPause => "input keyevent 85".to_string(),
+        QuickAction::MediaNext => "input keyevent 87".to_string(),
+    };
+    let _ = adb.shell_exec(serial, &cmd).await;
+}
+
+/// Fetch live battery/widget stats, Quick Settings states, and active Android notifications over ADB shell.
 pub async fn fetch_phone_snapshot(adb: &AdbClient, serial: &str) -> PhoneSnapshot {
     let mut snap = PhoneSnapshot::default();
 
     if let Ok(out) = adb.shell_exec(serial, "dumpsys battery").await {
         let text = String::from_utf8_lossy(&out.stdout);
         snap.widgets = parse_battery_dumpsys(&text);
+    }
+
+    let ctrl_cmd = "printf 'W=%s\\nD=%s\\nB=%s\\nZ=%s\\nR=%s\\nBR=%s\\n' \
+        \"$(settings get global wifi_on)\" \
+        \"$(settings get global mobile_data)\" \
+        \"$(settings get global bluetooth_on)\" \
+        \"$(settings get global zen_mode)\" \
+        \"$(settings get system accelerometer_rotation)\" \
+        \"$(settings get system screen_brightness)\"; \
+        cmd media_session volume --stream 3 --get 2>/dev/null";
+    if let Ok(out) = adb.shell_exec(serial, ctrl_cmd).await {
+        let text = String::from_utf8_lossy(&out.stdout);
+        snap.controls = parse_controls_output(&text);
     }
 
     if let Ok(out) = adb
@@ -50,6 +160,48 @@ pub async fn fetch_phone_snapshot(adb: &AdbClient, serial: &str) -> PhoneSnapsho
     }
 
     snap
+}
+
+pub fn parse_controls_output(text: &str) -> PhoneControls {
+    let mut c = PhoneControls {
+        volume_max: 16,
+        brightness_pct: 50,
+        ..Default::default()
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("W=") {
+            c.wifi_on = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("D=") {
+            c.mobile_data_on = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("B=") {
+            c.bluetooth_on = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("Z=") {
+            c.dnd_on = v.trim().parse::<i32>().unwrap_or(0) > 0;
+        } else if let Some(v) = line.strip_prefix("R=") {
+            c.auto_rotate_on = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("BR=") {
+            if let Ok(raw) = v.trim().parse::<i32>() {
+                c.brightness_raw = raw;
+                let max_raw = if raw > 255 { 16383.0 } else { 255.0 };
+                c.brightness_pct =
+                    ((raw as f32 / max_raw) * 100.0).round().clamp(0.0, 100.0) as i32;
+            }
+        } else if line.contains("volume is ") && line.contains("in range [0..") {
+            // Format: `[V] volume is 10 in range [0..16]`
+            if let Some(rest) = line.split("volume is ").nth(1) {
+                if let Some(cur_s) = rest.split_whitespace().next() {
+                    c.volume_cur = cur_s.parse().unwrap_or(0);
+                }
+                if let Some(rng) = rest.split("[0..").nth(1)
+                    && let Some(max_s) = rng.split(']').next()
+                {
+                    c.volume_max = max_s.parse::<i32>().unwrap_or(16).max(1);
+                }
+            }
+        }
+    }
+    c
 }
 
 pub fn parse_battery_dumpsys(text: &str) -> PhoneWidgets {
@@ -198,5 +350,23 @@ mod tests {
         assert!(list[0].title.contains("Ghaziabad"));
         assert!(!list[0].ongoing);
         assert!(list[1].ongoing);
+
+        let ctrl_dump = "\
+W=0\n\
+D=1\n\
+B=1\n\
+Z=0\n\
+R=1\n\
+BR=8192\n\
+[V] volume is 10 in range [0..16]\n";
+        let ctrl = parse_controls_output(ctrl_dump);
+        assert!(!ctrl.wifi_on);
+        assert!(ctrl.mobile_data_on);
+        assert!(ctrl.bluetooth_on);
+        assert!(!ctrl.dnd_on);
+        assert!(ctrl.auto_rotate_on);
+        assert_eq!(ctrl.volume_cur, 10);
+        assert_eq!(ctrl.volume_max, 16);
+        assert_eq!(ctrl.brightness_pct, 50);
     }
 }

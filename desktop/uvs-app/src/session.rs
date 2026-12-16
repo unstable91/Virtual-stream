@@ -29,13 +29,26 @@ use uvs_win::{WindowConfig, WindowEvent, WindowHandle, WindowManager};
 
 const REMOTE_SERVER_PATH: &str = "/data/local/tmp/uvs-server.jar";
 const REMOTE_HASH_PATH: &str = "/data/local/tmp/uvs-server.sha256";
+const REMOTE_COMPANION_PATH: &str = "/data/local/tmp/uvs-companion.apk";
+const REMOTE_COMPANION_HASH_PATH: &str = "/data/local/tmp/uvs-companion.sha256";
+pub const COMPANION_PACKAGE: &str = "com.unstablevs.companion";
+const COMPANION_LISTENER: &str =
+    "com.unstablevs.companion/com.unstablevs.companion.NotificationBridgeService";
 
 /// Embedded `uvs-server.jar` built from `android/server/`.
 pub const SERVER_JAR_BYTES: &[u8] = include_bytes!("../assets/uvs-server.jar");
+/// Embedded `uvs-companion.apk` built from `android/companion/` (Virtual Phone Home + Widgets + App Drawer + Notification Shade).
+pub const COMPANION_APK_BYTES: &[u8] = include_bytes!("../assets/uvs-companion.apk");
 
 pub fn server_jar_sha256() -> String {
     let mut hasher = Sha256::new();
     hasher.update(SERVER_JAR_BYTES);
+    hex::encode(hasher.finalize())
+}
+
+pub fn companion_apk_sha256() -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(COMPANION_APK_BYTES);
     hex::encode(hasher.finalize())
 }
 
@@ -200,6 +213,93 @@ pub async fn ensure_server_deployed(adb: &AdbClient, serial: &str) -> Result<()>
         )
         .await;
     Ok(())
+}
+
+/// Auto-install `uvs-companion.apk` (UnstableVS Home + Widgets + App Drawer + Live Notification Shade)
+/// if missing or outdated, and enable its NotificationListenerService over ADB (no root needed).
+/// Returns `true` when the companion is ready to serve as the Virtual Phone Home screen.
+pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
+    let want = companion_apk_sha256();
+    let hash_ok = match adb
+        .shell_exec(
+            serial,
+            &format!("cat {REMOTE_COMPANION_HASH_PATH} 2>/dev/null"),
+        )
+        .await
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim() == want,
+        Err(_) => false,
+    };
+
+    let installed = match adb
+        .shell_exec(serial, &format!("pm path {COMPANION_PACKAGE} 2>/dev/null"))
+        .await
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).contains("package:"),
+        Err(_) => false,
+    };
+
+    if hash_ok && installed {
+        // Ensure notification listener remains enabled.
+        let _ = adb
+            .shell_exec(
+                serial,
+                &format!("cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null"),
+            )
+            .await;
+        debug!(serial, "uvs-companion.apk already installed & up to date");
+        return true;
+    }
+
+    info!(
+        serial,
+        bytes = COMPANION_APK_BYTES.len(),
+        "Installing UnstableVS Home companion APK on device..."
+    );
+    if let Err(e) = adb
+        .push_bytes(serial, REMOTE_COMPANION_PATH, COMPANION_APK_BYTES)
+        .await
+    {
+        warn!(error = %e, "Failed to push uvs-companion.apk; falling back to default launcher");
+        return installed;
+    }
+
+    match adb
+        .shell_exec(serial, &format!("pm install -r -g {REMOTE_COMPANION_PATH}"))
+        .await
+    {
+        Ok(o) if String::from_utf8_lossy(&o.stdout).contains("Success") => {
+            let _ = adb
+                .shell_exec(
+                    serial,
+                    &format!("printf '%s' '{want}' > {REMOTE_COMPANION_HASH_PATH}"),
+                )
+                .await;
+            let _ = adb
+                .shell_exec(
+                    serial,
+                    &format!("cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null"),
+                )
+                .await;
+            info!(
+                serial,
+                "UnstableVS Home companion installed & notification bridge enabled"
+            );
+            true
+        }
+        Ok(o) => {
+            warn!(
+                stdout = %String::from_utf8_lossy(&o.stdout).trim(),
+                stderr = %String::from_utf8_lossy(&o.stderr).trim(),
+                "pm install uvs-companion.apk did not succeed; falling back to default launcher"
+            );
+            installed
+        }
+        Err(e) => {
+            warn!(error = %e, "Failed to run pm install for uvs-companion.apk");
+            installed
+        }
+    }
 }
 
 /// Resolve an online ADB device serial, attempting mDNS auto-connect if no device is online yet.
@@ -630,6 +730,11 @@ async fn run_window_session_inner(
     owns_audio: bool,
 ) -> Result<()> {
     let mut dev = resolve_device(adb, opts.serial.as_deref()).await?;
+    let use_companion_home = if opts.package.is_none() && opts.virtual_display {
+        ensure_companion_installed(adb, &dev.serial).await
+    } else {
+        false
+    };
     let mut transport = start_server_transport(adb, &dev.serial, opts, owns_audio).await?;
 
     let friendly = opts
@@ -725,6 +830,11 @@ async fn run_window_session_inner(
         if let Some(pkg) = &opts.package {
             let start_bytes = ControlMsg::StartApp(pkg.clone()).to_bytes();
             ctrl_write.write_all(&start_bytes).await?;
+        } else if use_companion_home {
+            // Land directly on UnstableVS Home (widgets, pinned dock, searchable app drawer & shade)
+            // instead of AOSP's barebones SecondaryDisplayLauncher.
+            let start_bytes = ControlMsg::StartApp(COMPANION_PACKAGE.to_string()).to_bytes();
+            ctrl_write.write_all(&start_bytes).await?;
         }
         if opts.turn_screen_off {
             let off = ControlMsg::SetDisplayPower { on: false }.to_bytes();
@@ -802,6 +912,24 @@ async fn run_window_session_inner(
                             }
                         }
                         Some(WindowEvent::Control(msg)) => {
+                            // In Virtual Phone Mode with UnstableVS Home installed, map the Home
+                            // button (`○` / bottom swipe-up) straight back to UnstableVS Home!
+                            if use_companion_home
+                                && let ControlMsg::InjectKeycode {
+                                    action,
+                                    keycode: uvs_win::AKEYCODE_HOME,
+                                    ..
+                                } = msg
+                            {
+                                if action == uvs_proto::KeyAction::Down {
+                                    let bytes = ControlMsg::StartApp(COMPANION_PACKAGE.to_string())
+                                        .to_bytes();
+                                    if ctrl_write.write_all(&bytes).await.is_err() {
+                                        break false;
+                                    }
+                                }
+                                continue;
+                            }
                             let bytes = msg.to_bytes();
                             if ctrl_write.write_all(&bytes).await.is_err() {
                                 break false;
