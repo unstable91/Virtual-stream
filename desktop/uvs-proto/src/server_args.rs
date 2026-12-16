@@ -73,6 +73,8 @@ pub struct ServerArgs {
     pub video_bit_rate: u32,
     pub max_fps: Option<u32>,
     pub video_encoder: Option<String>,
+    /// Extra MediaCodec key-value options (e.g. `low-latency=1,i-frame-interval=2`).
+    pub video_codec_options: Option<String>,
     /// Virtual display specification: `Some((width, height, dpi))` or `None` for main display.
     pub new_display: Option<(u32, u32, u32)>,
     pub flex_display: bool,
@@ -98,9 +100,10 @@ impl ServerArgs {
             control: true,
             video_codec: VideoCodecArg::H264,
             audio_codec: AudioCodecArg::Opus,
-            video_bit_rate: 8_000_000,
+            video_bit_rate: 6_000_000,
             max_fps: Some(60),
             video_encoder: None,
+            video_codec_options: Some("i-frame-interval=2,low-latency=1".to_string()),
             new_display: Some((align16(width), align16(height), dpi)),
             flex_display: true,
             vd_name: "UnstableVS".to_string(),
@@ -139,6 +142,9 @@ impl ServerArgs {
         }
         if let Some(enc) = &self.video_encoder {
             args.push(format!("video_encoder={enc}"));
+        }
+        if let Some(opts) = &self.video_codec_options {
+            args.push(format!("video_codec_options={opts}"));
         }
         if let Some((w, h, dpi)) = self.new_display {
             args.push(format!("new_display={}x{}/{dpi}", align16(w), align16(h)));

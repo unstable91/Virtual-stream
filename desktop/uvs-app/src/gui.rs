@@ -19,9 +19,10 @@ use tracing::{info, warn};
 use uvs_adb::discovery::{DiscoveryHandle, ServiceKind};
 use uvs_adb::protocol::{detect_windows_gateway_ips, probe_tcp_endpoint};
 use uvs_adb::{AdbClient, DeviceInfo, DeviceState, PairingSession};
+use uvs_proto::ControlMsg;
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg};
 use uvs_ui::{
-    AppRow, AppTile, DockWindow, SystemTray, TrayAction, badge_color_for_package,
+    AppRow, AppTile, DockWindow, NotificationItem, SystemTray, TrayAction, badge_color_for_package,
     png_path_to_slint_image, qr_to_slint_image,
 };
 
@@ -29,6 +30,7 @@ use crate::config::AppConfig;
 use crate::icons::{
     CachedApp, icon_ico_path, icon_png_path, load_cached_apps, parse_and_cache_apps,
 };
+use crate::notifications::{PhoneSnapshot, fetch_phone_snapshot};
 use crate::session::{LaunchOptions, SessionHost, run_server_query, run_window_session};
 
 enum UiUpdate {
@@ -49,6 +51,7 @@ enum UiUpdate {
         endpoint: Option<String>,
         switch_to_wireless: Option<String>,
     },
+    SnapshotLoaded(PhoneSnapshot),
 }
 
 struct GuiState {
@@ -90,6 +93,14 @@ impl GuiState {
             "h265" | "hevc" => VideoCodecArg::H265,
             "av1" => VideoCodecArg::Av1,
             _ => VideoCodecArg::H264,
+        }
+    }
+
+    fn resolution_dims(&self) -> (u32, u32, u32) {
+        if self.config.resolution_preset == "1080p" {
+            (1088, 2400, 440)
+        } else {
+            (720, 1600, 300)
         }
     }
 
@@ -188,7 +199,9 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     let rt = Arc::new(tokio::runtime::Runtime::new()?);
     let host = SessionHost::new()?;
     let (settings_tx, settings_rx) = unbounded::<()>();
+    let (notif_tx, notif_rx) = unbounded::<()>();
     host.set_settings_callback(settings_tx);
+    host.set_notifications_callback(notif_tx);
 
     let tray = match SystemTray::new() {
         Ok(t) => Some(t),
@@ -205,12 +218,17 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     // Sync initial settings widgets from persisted config.toml.
     {
         let mut st = state.borrow_mut();
+        dock.set_resolution_idx(if st.config.resolution_preset == "1080p" {
+            1
+        } else {
+            0
+        });
         dock.set_codec_idx(if st.config.default_codec == "h265" {
             1
         } else {
             0
         });
-        dock.set_bitrate_mbps((st.config.default_bitrate / 1_000_000).clamp(4, 16) as i32);
+        dock.set_bitrate_mbps((st.config.default_bitrate / 1_000_000).clamp(4, 12) as i32);
         dock.set_max_fps(if st.config.max_fps <= 30 { 30 } else { 60 });
         dock.set_virtual_display_mode(st.config.virtual_display_mode);
         dock.set_audio_enabled(st.config.audio_enabled);
@@ -306,14 +324,15 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     .as_ref()
                     .map(|p| icon_ico_path(p))
                     .filter(|p| p.exists());
+                let (w, h, dpi) = st.resolution_dims();
                 LaunchOptions {
                     serial: st.active_serial.clone(),
                     package: pkg,
                     display_name: name,
                     icon_path: ico,
-                    width: 1088,
-                    height: 2400,
-                    dpi: 440,
+                    width: w,
+                    height: h,
+                    dpi,
                     codec: st.codec_arg(),
                     bit_rate: st.config.default_bitrate,
                     max_fps: st.config.max_fps,
@@ -460,11 +479,33 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
     }
 
+    let spawn_notif_refresh = {
+        let rt = rt.clone();
+        let adb = adb.clone();
+        let state = state.clone();
+        let ui_tx = ui_tx.clone();
+        move || {
+            let Some(serial) = state.borrow().active_serial.clone() else {
+                return;
+            };
+            let adb = adb.clone();
+            let ui_tx = ui_tx.clone();
+            rt.spawn(async move {
+                let snap = fetch_phone_snapshot(&adb, &serial).await;
+                let _ = ui_tx.send(UiUpdate::SnapshotLoaded(snap));
+            });
+        }
+    };
+
     // ── Slint Callbacks ──────────────────────────────────────────────
     {
         let state = state.clone();
         let spawn_app_sync = spawn_app_sync.clone();
+        let spawn_notif_refresh = spawn_notif_refresh.clone();
         dock.on_tab_changed(move |tab| {
+            if tab == 3 {
+                spawn_notif_refresh();
+            }
             if tab == 2 {
                 let (serial, need_sync) = {
                     let st = state.borrow();
@@ -480,6 +521,28 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
     }
 
+    dock.on_refresh_notifications(spawn_notif_refresh.clone());
+
+    {
+        let host = host.clone();
+        let dock_weak = dock.as_weak();
+        let state = state.clone();
+        let launch_session = launch_session.clone();
+        dock.on_open_notification_app(move |pkg| {
+            let pkg_s = pkg.to_string();
+            if pkg_s.is_empty() || pkg_s == "android" {
+                return;
+            }
+            if !host.send_control("__phone_screen__", ControlMsg::StartApp(pkg_s.clone())) {
+                launch_session(Some(pkg_s));
+            }
+            if let Some(d) = dock_weak.upgrade() {
+                let _ = d.hide();
+                state.borrow_mut().settings_visible = false;
+            }
+        });
+    }
+
     {
         let dock_weak = dock.as_weak();
         let state = state.clone();
@@ -488,12 +551,17 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         dock.on_apply_settings(move || {
             if let Some(d) = dock_weak.upgrade() {
                 let mut st = state.borrow_mut();
+                st.config.resolution_preset = if d.get_resolution_idx() == 1 {
+                    "1080p".into()
+                } else {
+                    "720p".into()
+                };
                 st.config.default_codec = if d.get_codec_idx() == 1 {
                     "h265".into()
                 } else {
                     "h264".into()
                 };
-                st.config.default_bitrate = (d.get_bitrate_mbps().clamp(4, 16) as u32) * 1_000_000;
+                st.config.default_bitrate = (d.get_bitrate_mbps().clamp(4, 12) as u32) * 1_000_000;
                 st.config.max_fps = if d.get_max_fps() <= 30 { 30 } else { 60 };
                 st.config.virtual_display_mode = d.get_virtual_display_mode();
                 st.config.audio_enabled = d.get_audio_enabled();
@@ -859,19 +927,34 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let refresh_grid = refresh_grid.clone();
         let launch_session = launch_session.clone();
         let start_pairing_flow = start_pairing_flow.clone();
+        let spawn_notif_refresh = spawn_notif_refresh.clone();
 
         pump_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
-            // Handle ⚙ Settings icon clicks from any streaming window!
             while settings_rx.try_recv().is_ok() {
                 if let Some(d) = dock_weak.upgrade() {
                     let vis = state.borrow().settings_visible;
-                    if vis {
+                    if vis && d.get_active_tab() == 0 {
                         let _ = d.hide();
                         state.borrow_mut().settings_visible = false;
                     } else {
                         d.set_active_tab(0);
                         let _ = d.show();
                         state.borrow_mut().settings_visible = true;
+                    }
+                }
+            }
+
+            while notif_rx.try_recv().is_ok() {
+                if let Some(d) = dock_weak.upgrade() {
+                    let vis = state.borrow().settings_visible;
+                    if vis && d.get_active_tab() == 3 {
+                        let _ = d.hide();
+                        state.borrow_mut().settings_visible = false;
+                    } else {
+                        d.set_active_tab(3);
+                        let _ = d.show();
+                        state.borrow_mut().settings_visible = true;
+                        spawn_notif_refresh();
                     }
                 }
             }
@@ -1017,6 +1100,59 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             std::thread::sleep(Duration::from_millis(200));
                             launch_session(None);
                         }
+                    }
+                    UiUpdate::SnapshotLoaded(snap) => {
+                        let bat_icon = if snap.widgets.charging { "⚡" } else { "🔋" };
+                        d.set_battery_text(SharedString::from(format!(
+                            "{bat_icon} {}%",
+                            snap.widgets.battery_level
+                        )));
+                        d.set_battery_sub(SharedString::from(format!(
+                            "{} • {:.1}°C",
+                            if snap.widgets.charging {
+                                "Charging"
+                            } else {
+                                "On Battery"
+                            },
+                            snap.widgets.temp_c
+                        )));
+                        d.set_weather_text(SharedString::from(
+                            snap.widgets
+                                .weather_summary
+                                .unwrap_or_else(|| d.get_device_detail().to_string()),
+                        ));
+
+                        let mut st = state.borrow_mut();
+                        let items: Vec<NotificationItem> = snap
+                            .notifications
+                            .into_iter()
+                            .map(|n| {
+                                let app_name = st
+                                    .apps
+                                    .iter()
+                                    .find(|a| a.package_name == n.package_name)
+                                    .map(|a| a.name.clone())
+                                    .unwrap_or_else(|| n.package_name.clone());
+                                let icon = st.get_icon(&n.package_name);
+                                let initial = app_name
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('?')
+                                    .to_uppercase()
+                                    .to_string();
+                                NotificationItem {
+                                    app_name: SharedString::from(app_name),
+                                    package_name: SharedString::from(&n.package_name),
+                                    title: SharedString::from(n.title),
+                                    text: SharedString::from(n.text),
+                                    has_icon: icon.is_some(),
+                                    icon: icon.unwrap_or_default(),
+                                    badge_color: badge_color_for_package(&n.package_name),
+                                    initial: SharedString::from(initial),
+                                }
+                            })
+                            .collect();
+                        d.set_notifications(ModelRc::new(VecModel::from(items)));
                     }
                 }
             }

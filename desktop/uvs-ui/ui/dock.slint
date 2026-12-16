@@ -12,6 +12,17 @@ export struct AppTile {
     badge_color: color,
 }
 
+export struct NotificationItem {
+    app_name: string,
+    package_name: string,
+    title: string,
+    text: string,
+    has_icon: bool,
+    icon: image,
+    badge_color: color,
+    initial: string,
+}
+
 export struct AppRow {
     c0: AppTile,
     has_c0: bool,
@@ -255,7 +266,7 @@ export component DockWindow inherits Window {
     min-height: 500px;
     background: #111318;
 
-    // 0 = Settings, 1 = Pair Phone, 2 = Pop-out Apps
+    // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps, 3 = Notifications & Widgets
     in-out property <int> active_tab: 0;
 
     in-out property <string> device_name: "Searching for phone...";
@@ -265,9 +276,16 @@ export component DockWindow inherits Window {
     in-out property <string> status_text: "Ready";
     in-out property <int> active_windows: 0;
 
+    // Live Widgets & Notifications (Tab 3)
+    in-out property <string> battery_text: "--%";
+    in-out property <string> battery_sub: "Battery";
+    in-out property <string> weather_text: "No weather widget active";
+    in-out property <[NotificationItem]> notifications: [];
+
     // Stream Settings
+    in-out property <int> resolution_idx: 0;  // 0 = 720p Smooth, 1 = 1080p Sharp
     in-out property <int> codec_idx: 0;       // 0 = H.264, 1 = H.265
-    in-out property <int> bitrate_mbps: 8;    // 4, 8, 12, 16
+    in-out property <int> bitrate_mbps: 6;    // 4, 6, 8, 12
     in-out property <int> max_fps: 60;        // 30, 60
     in-out property <bool> virtual_display_mode: true;
     in-out property <bool> audio_enabled: true;
@@ -304,6 +322,8 @@ export component DockWindow inherits Window {
     callback disable_tcpip_usb();
     callback start_qr_pairing();
     callback manual_pair(string, string);
+    callback refresh_notifications();
+    callback open_notification_app(string);
     callback close_all_windows();
     callback hide_window();
 
@@ -353,7 +373,16 @@ export component DockWindow inherits Window {
 
         // ── Tab Bar ──────────────────────────────────────────────────
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 5px;
+            SegBtn {
+                horizontal-stretch: 1;
+                label: "🔔 Panel";
+                selected: active_tab == 3;
+                clicked => {
+                    active_tab = 3;
+                    root.tab_changed(3);
+                }
+            }
             SegBtn {
                 horizontal-stretch: 1;
                 label: "⚙ Settings";
@@ -365,7 +394,7 @@ export component DockWindow inherits Window {
             }
             SegBtn {
                 horizontal-stretch: 1;
-                label: "Wireless / Pair";
+                label: "Wireless";
                 selected: active_tab == 1;
                 clicked => {
                     active_tab = 1;
@@ -375,11 +404,174 @@ export component DockWindow inherits Window {
             }
             SegBtn {
                 horizontal-stretch: 1;
-                label: "Pop-out Apps";
+                label: "Apps";
                 selected: active_tab == 2;
                 clicked => {
                     active_tab = 2;
                     root.tab_changed(2);
+                }
+            }
+        }
+
+        // ── TAB 3: Live Phone Widgets & Notification Panel ───────────
+        if active_tab == 3: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+
+            // Widgets Row (Battery + Weather/Status)
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 68px;
+                    border-radius: 12px;
+                    background: #171B26;
+                    border-width: 1px;
+                    border-color: #263044;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 2px;
+                        alignment: center;
+                        Text {
+                            text: battery_text;
+                            color: #34D399;
+                            font-size: 20px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: battery_sub;
+                            color: #9CA3AF;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 2;
+                    height: 68px;
+                    border-radius: 12px;
+                    background: #171B26;
+                    border-width: 1px;
+                    border-color: #263044;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+                        alignment: center;
+                        Text {
+                            text: "Phone Status & Weather";
+                            color: #93C5FD;
+                            font-size: 10px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: weather_text;
+                            color: #F3F4F6;
+                            font-size: 12px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Active Notifications (" + notifications.length + ") — click to open in Virtual Phone";
+                    color: #9CA3AF;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                ActionBtn {
+                    label: "↻";
+                    min-width: 32px;
+                    height: 26px;
+                    clicked => { root.refresh_notifications(); }
+                }
+            }
+
+            if notifications.length == 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 12px;
+                background: #171921;
+                border-width: 1px;
+                border-color: #242836;
+                Text {
+                    text: "No active notifications on your phone.";
+                    color: #6B7280;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if notifications.length > 0: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 6px;
+                    padding-right: 4px;
+                    for n in notifications: Rectangle {
+                        min-height: 58px;
+                        border-radius: 10px;
+                        background: nta.pressed ? #262C3D : (nta.has-hover ? #1F2432 : #171921);
+                        border-width: 1px;
+                        border-color: nta.has-hover ? #3B82F6 : #242836;
+
+                        nta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open_notification_app(n.package_name); }
+                        }
+
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 8px;
+                                clip: true;
+                                background: n.has_icon ? transparent : n.badge_color;
+
+                                if n.has_icon: Image {
+                                    width: 34px;
+                                    height: 34px;
+                                    source: n.icon;
+                                    image-fit: contain;
+                                }
+                                if !n.has_icon: Text {
+                                    text: n.initial;
+                                    color: #FFFFFF;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+                                Text {
+                                    text: n.title != "" ? n.title : n.app_name;
+                                    color: #F3F4F6;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                if n.text != "": Text {
+                                    text: n.text;
+                                    color: #9CA3AF;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -390,6 +582,33 @@ export component DockWindow inherits Window {
             VerticalLayout {
                 spacing: 8px;
                 padding-right: 4px;
+
+                // Resolution preset
+                Rectangle {
+                    height: 46px;
+                    border-radius: 10px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: "Resolution";
+                            color: #F3F4F6;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            SegBtn { label: "720p Smooth"; selected: resolution_idx == 0; clicked => { resolution_idx = 0; } }
+                            SegBtn { label: "1080p Sharp"; selected: resolution_idx == 1; clicked => { resolution_idx = 1; } }
+                        }
+                    }
+                }
 
                 // Video Codec
                 Rectangle {
@@ -440,9 +659,9 @@ export component DockWindow inherits Window {
                             spacing: 4px;
                             alignment: end;
                             SegBtn { min-width: 44px; label: "4M"; selected: bitrate_mbps == 4; clicked => { bitrate_mbps = 4; } }
+                            SegBtn { min-width: 44px; label: "6M"; selected: bitrate_mbps == 6; clicked => { bitrate_mbps = 6; } }
                             SegBtn { min-width: 44px; label: "8M"; selected: bitrate_mbps == 8; clicked => { bitrate_mbps = 8; } }
                             SegBtn { min-width: 44px; label: "12M"; selected: bitrate_mbps == 12; clicked => { bitrate_mbps = 12; } }
-                            SegBtn { min-width: 44px; label: "16M"; selected: bitrate_mbps == 16; clicked => { bitrate_mbps = 16; } }
                         }
                     }
                 }

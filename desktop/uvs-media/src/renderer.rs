@@ -22,11 +22,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_FEATURE_PRESENT_ALLOW_TEARING, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain1, IDXGISwapChain2,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory5, IDXGISwapChain1, IDXGISwapChain2,
 };
-use windows::Win32::System::Threading::{INFINITE, WaitForSingleObjectEx};
+use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::core::{Interface, s};
 
 use crate::MediaError;
@@ -89,6 +90,7 @@ enum RenderTarget {
     SwapChain {
         swapchain: IDXGISwapChain1,
         waitable: HANDLE,
+        allow_tearing: bool,
         rtv: Option<ID3D11RenderTargetView>,
     },
     Offscreen {
@@ -134,6 +136,26 @@ impl VideoRenderer {
         let win_w = width.max(1);
         let win_h = height.max(1);
         unsafe {
+            let allow_tearing = d3d
+                .factory
+                .cast::<IDXGIFactory5>()
+                .ok()
+                .map(|f5| {
+                    let mut supported: i32 = 0;
+                    let ok = f5.CheckFeatureSupport(
+                        DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                        &mut supported as *mut _ as *mut c_void,
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                    ok.is_ok() && supported != 0
+                })
+                .unwrap_or(false);
+
+            let mut sc_flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32;
+            if allow_tearing {
+                sc_flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32;
+            }
+
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: win_w,
                 Height: win_h,
@@ -144,10 +166,10 @@ impl VideoRenderer {
                     Quality: 0,
                 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
+                BufferCount: 3,
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
+                Flags: sc_flags,
                 ..Default::default()
             };
 
@@ -169,6 +191,7 @@ impl VideoRenderer {
                 RenderTarget::SwapChain {
                     swapchain,
                     waitable,
+                    allow_tearing,
                     rtv: Some(rtv),
                 },
                 win_w,
@@ -298,17 +321,23 @@ impl VideoRenderer {
         }
         self.win_w = w;
         self.win_h = h;
-        if let RenderTarget::SwapChain { swapchain, rtv, .. } = &mut self.target {
+        if let RenderTarget::SwapChain {
+            swapchain,
+            allow_tearing,
+            rtv,
+            ..
+        } = &mut self.target
+        {
             unsafe {
                 self.d3d.context.OMSetRenderTargets(None, None);
                 *rtv = None;
-                swapchain.ResizeBuffers(
-                    0,
-                    w,
-                    h,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
-                )?;
+                let flags = if *allow_tearing {
+                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+                        | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+                } else {
+                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+                };
+                swapchain.ResizeBuffers(0, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags)?;
                 *rtv = Some(create_swapchain_rtv(&self.d3d, swapchain)?);
             }
         }
@@ -443,7 +472,7 @@ impl VideoRenderer {
 
         unsafe {
             if let RenderTarget::SwapChain { waitable, .. } = &self.target {
-                let _ = WaitForSingleObjectEx(*waitable, INFINITE, true);
+                let _ = WaitForSingleObjectEx(*waitable, 16, true);
             }
 
             let rtv_ref = match &self.target {
@@ -499,8 +528,18 @@ impl VideoRenderer {
                 .context
                 .PSSetShaderResources(0, Some(&[None, None]));
 
-            if let RenderTarget::SwapChain { swapchain, .. } = &self.target {
-                swapchain.Present(0, DXGI_PRESENT(0)).ok()?;
+            if let RenderTarget::SwapChain {
+                swapchain,
+                allow_tearing,
+                ..
+            } = &self.target
+            {
+                let flags = if *allow_tearing {
+                    DXGI_PRESENT_ALLOW_TEARING
+                } else {
+                    DXGI_PRESENT(0)
+                };
+                swapchain.Present(0, flags).ok()?;
             }
         }
         Ok(())

@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use parking_lot::Mutex;
 use rand::RngExt;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use uvs_adb::discovery::{DiscoveryHandle, ServiceKind};
@@ -83,7 +83,9 @@ pub struct SessionHost {
     pub win_mgr: Arc<WindowManager>,
     audio_claimed: Arc<AtomicBool>,
     active: Mutex<HashMap<String, Arc<WindowHandle>>>,
+    controls: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<ControlMsg>>>,
     settings_tx: Mutex<Option<Sender<()>>>,
+    notif_tx: Mutex<Option<Sender<()>>>,
 }
 
 impl SessionHost {
@@ -95,7 +97,9 @@ impl SessionHost {
             win_mgr,
             audio_claimed: Arc::new(AtomicBool::new(false)),
             active: Mutex::new(HashMap::new()),
+            controls: Mutex::new(HashMap::new()),
             settings_tx: Mutex::new(None),
+            notif_tx: Mutex::new(None),
         }))
     }
 
@@ -103,9 +107,27 @@ impl SessionHost {
         *self.settings_tx.lock() = Some(tx);
     }
 
+    pub fn set_notifications_callback(&self, tx: Sender<()>) {
+        *self.notif_tx.lock() = Some(tx);
+    }
+
     pub fn notify_open_settings(&self) {
         if let Some(tx) = self.settings_tx.lock().as_ref() {
             let _ = tx.send(());
+        }
+    }
+
+    pub fn notify_open_notifications(&self) {
+        if let Some(tx) = self.notif_tx.lock().as_ref() {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn send_control(&self, key: &str, msg: ControlMsg) -> bool {
+        if let Some(tx) = self.controls.lock().get(key) {
+            tx.send(msg).is_ok()
+        } else {
+            false
         }
     }
 
@@ -533,6 +555,7 @@ pub async fn run_window_session(
     let result = run_window_session_inner(adb, &host, &opts, &session_key, owns_audio).await;
 
     host.active.lock().remove(&session_key);
+    host.controls.lock().remove(&session_key);
     if owns_audio {
         host.audio_claimed.store(false, Ordering::SeqCst);
     }
@@ -582,6 +605,11 @@ async fn run_window_session_inner(
     host.active
         .lock()
         .insert(session_key.to_string(), win.clone());
+
+    let (ext_ctrl_tx, mut ext_ctrl_rx) = tokio::sync::mpsc::unbounded_channel::<ControlMsg>();
+    host.controls
+        .lock()
+        .insert(session_key.to_string(), ext_ctrl_tx);
 
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<WindowEvent>();
     let closed_flag = Arc::new(AtomicBool::new(false));
@@ -702,6 +730,9 @@ async fn run_window_session_inner(
                         Some(WindowEvent::OpenSettings) => {
                             host.notify_open_settings();
                         }
+                        Some(WindowEvent::OpenNotifications) => {
+                            host.notify_open_notifications();
+                        }
                         Some(WindowEvent::FlexResize { width, height }) => {
                             let bytes = ControlMsg::ResizeDisplay { width, height }.to_bytes();
                             if ctrl_write.write_all(&bytes).await.is_err() {
@@ -714,6 +745,12 @@ async fn run_window_session_inner(
                                 break false;
                             }
                         }
+                    }
+                }
+                Some(ext_msg) = ext_ctrl_rx.recv() => {
+                    let bytes = ext_msg.to_bytes();
+                    if ctrl_write.write_all(&bytes).await.is_err() {
+                        break false;
                     }
                 }
             }
@@ -782,11 +819,12 @@ async fn run_window_session_inner(
 async fn run_video_pump(
     codec: CodecId,
     d3d: D3DContext,
-    mut stream: TcpStream,
+    stream: TcpStream,
     render_tx: Sender<RenderMsg>,
     win: Arc<WindowHandle>,
 ) -> Result<()> {
-    let (pkt_tx, pkt_rx) = bounded::<(Vec<u8>, bool, Option<u64>, Instant)>(16);
+    let mut reader = BufReader::with_capacity(64 * 1024, stream);
+    let (pkt_tx, pkt_rx) = bounded::<(Vec<u8>, bool, Option<u64>, Instant)>(8);
     let dec_thread = std::thread::Builder::new()
         .name("uvs-decode".into())
         .spawn(move || -> Result<()> {
@@ -810,7 +848,7 @@ async fn run_video_pump(
 
     let mut hdr = [0u8; 12];
     loop {
-        stream.read_exact(&mut hdr).await?;
+        reader.read_exact(&mut hdr).await?;
         let recv_at = Instant::now();
         match FrameHeader::parse(&hdr) {
             FrameHeader::Session(s) => {
@@ -825,7 +863,7 @@ async fn run_video_pump(
             FrameHeader::Packet(p) => {
                 let mut payload = vec![0u8; p.len as usize];
                 if p.len > 0 {
-                    stream.read_exact(&mut payload).await?;
+                    reader.read_exact(&mut payload).await?;
                 }
                 if pkt_tx.send((payload, p.config, p.pts_us, recv_at)).is_err() {
                     break;
@@ -883,11 +921,37 @@ fn run_render_loop(
                 sync_size(&mut renderer, &mut cur_w, &mut cur_h);
             }
             RenderMsg::Frame {
-                frame,
-                received_at,
-                decode_us,
-                bytes,
+                mut frame,
+                mut received_at,
+                mut decode_us,
+                mut bytes,
             } => {
+                // Drain any queued newer frames so Wi-Fi bursts never build up lag!
+                let mut stop_after = false;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        RenderMsg::Stop => {
+                            stop_after = true;
+                            break;
+                        }
+                        RenderMsg::Resize => {}
+                        RenderMsg::Frame {
+                            frame: nf,
+                            received_at: nt,
+                            decode_us: nd,
+                            bytes: nb,
+                        } => {
+                            bytes += nb;
+                            frame = nf;
+                            received_at = nt;
+                            decode_us = nd;
+                        }
+                    }
+                }
+                if stop_after {
+                    break;
+                }
+
                 sync_size(&mut renderer, &mut cur_w, &mut cur_h);
                 let hw_tag = match &frame {
                     DecodedFrame::D3D11 { .. } => "D3D11VA",

@@ -11,6 +11,8 @@ pub struct AppConfig {
     pub devices: Vec<KnownDevice>,
     #[serde(default)]
     pub pinned_apps: Vec<String>,
+    #[serde(default = "default_resolution")]
+    pub resolution_preset: String,
     #[serde(default = "default_codec")]
     pub default_codec: String,
     #[serde(default = "default_bitrate")]
@@ -37,6 +39,7 @@ impl Default for AppConfig {
         Self {
             devices: Vec::new(),
             pinned_apps: Vec::new(),
+            resolution_preset: default_resolution(),
             default_codec: default_codec(),
             default_bitrate: default_bitrate(),
             max_fps: default_max_fps(),
@@ -57,12 +60,16 @@ pub struct KnownDevice {
     pub last_endpoint: Option<String>,
 }
 
+fn default_resolution() -> String {
+    "720p".to_string()
+}
+
 fn default_codec() -> String {
     "h264".to_string()
 }
 
 fn default_bitrate() -> u32 {
-    8_000_000
+    6_000_000
 }
 
 fn default_max_fps() -> u32 {
