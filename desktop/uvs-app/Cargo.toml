@@ -1,0 +1,27 @@
+[package]
+name = "uvs-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "unstablevs"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+crossbeam-channel.workspace = true
+hex.workspace = true
+rand = "0.10"
+serde.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+uvs-proto.workspace = true
+uvs-adb.workspace = true
+uvs-media.workspace = true
+uvs-win.workspace = true

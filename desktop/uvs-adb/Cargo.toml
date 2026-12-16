@@ -1,0 +1,13 @@
+[package]
+name = "uvs-adb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+mdns-sd.workspace = true
+qrcode.workspace = true
+rand = "0.10"

@@ -24,12 +24,15 @@ if ($Force -or -not (Test-Path (Join-Path $ffDir "bin\avcodec-*.dll"))) {
     $name = "ffmpeg-n$FfmpegVersion-latest-win64-lgpl-shared-$FfmpegVersion"
     $base = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
     $zip = Join-Path $tp "$name.zip"
-    Write-Host "Downloading $name.zip ..."
-    Invoke-WebRequest -Uri "$base/$name.zip" -OutFile $zip -UseBasicParsing
+    if (-not (Test-Path $zip) -or $Force) {
+        Write-Host "Downloading $name.zip ..."
+        Invoke-WebRequest -Uri "$base/$name.zip" -OutFile $zip -UseBasicParsing
+    }
 
     Write-Host "Verifying checksum ..."
-    $sums = (Invoke-WebRequest -Uri "$base/checksums.sha256" -UseBasicParsing).Content
-    $line = ($sums -split "`n") | Where-Object { $_ -match [regex]::Escape("$name.zip") } | Select-Object -First 1
+    $sumsRaw = (Invoke-WebRequest -Uri "$base/checksums.sha256" -UseBasicParsing).Content
+    $sums = if ($sumsRaw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($sumsRaw) } else { [string]$sumsRaw }
+    $line = ($sums -split "`r?`n") | Where-Object { $_ -match [regex]::Escape("$name.zip") } | Select-Object -First 1
     if (-not $line) { throw "Checksum entry for $name.zip not found" }
     $expected = ($line -split '\s+')[0].ToLower()
     $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
