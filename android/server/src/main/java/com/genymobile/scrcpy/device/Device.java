@@ -18,15 +18,20 @@ import android.app.ActivityOptions;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -326,5 +331,38 @@ public final class Device {
 
     public static void sendBroadcast(Intent intent) {
         ServiceManager.getActivityManager().sendBroadcast(intent);
+    }
+
+    /**
+     * UnstableVS: emit one tab-separated line per launchable app for the Windows dock:
+     * {@code UVS_APP\t<system:0|1>\t<package>\t<label>\t<base64_png_96x96>}
+     */
+    public static void printAppsWithIcons(boolean includeIcons) {
+        PackageManager pm = FakeContext.get().getPackageManager();
+        final int iconPx = 96;
+        for (ApplicationInfo appInfo : getLaunchableApps(pm)) {
+            String label = pm.getApplicationLabel(appInfo).toString()
+                    .replace('\t', ' ')
+                    .replace('\n', ' ')
+                    .replace('\r', ' ');
+            int sys = (appInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0 ? 1 : 0;
+            String iconB64 = "";
+            if (includeIcons) {
+                try {
+                    Drawable drawable = pm.getApplicationIcon(appInfo);
+                    Bitmap bmp = Bitmap.createBitmap(iconPx, iconPx, Bitmap.Config.ARGB_8888);
+                    Canvas canvas = new Canvas(bmp);
+                    drawable.setBounds(0, 0, iconPx, iconPx);
+                    drawable.draw(canvas);
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(4096);
+                    bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
+                    bmp.recycle();
+                    iconB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                } catch (Throwable t) {
+                    Ln.w("Icon extract failed for " + appInfo.packageName + ": " + t.getMessage());
+                }
+            }
+            Ln.print("UVS_APP\t" + sys + "\t" + appInfo.packageName + "\t" + label + "\t" + iconB64);
+        }
     }
 }

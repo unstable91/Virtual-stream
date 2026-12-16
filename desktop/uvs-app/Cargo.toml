@@ -10,12 +10,16 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 clap.workspace = true
 crossbeam-channel.workspace = true
 hex.workspace = true
+image.workspace = true
+parking_lot.workspace = true
 rand = "0.10"
 serde.workspace = true
 sha2.workspace = true
+slint.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -25,3 +29,8 @@ uvs-proto.workspace = true
 uvs-adb.workspace = true
 uvs-media.workspace = true
 uvs-win.workspace = true
+uvs-ui.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_System_Console"]

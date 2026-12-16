@@ -166,6 +166,19 @@ impl ServerArgs {
         ]
     }
 
+    /// Build the one-shot args to emit `UVS_APP\t<sys>\t<pkg>\t<label>\t<base64_png>` records.
+    pub fn list_apps_with_icons(include_icons: bool) -> Vec<String> {
+        vec![
+            SERVER_VERSION.to_string(),
+            "log_level=warn".to_string(),
+            format!(
+                "list_apps_with_icons={}",
+                if include_icons { "true" } else { "meta" }
+            ),
+            "cleanup=false".to_string(),
+        ]
+    }
+
     /// Build the one-shot args to list video & audio encoders on the device.
     pub fn list_encoders() -> Vec<String> {
         vec![

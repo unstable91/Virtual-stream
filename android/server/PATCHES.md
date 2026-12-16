@@ -10,6 +10,7 @@ Every later change is listed here so the fork can be rebased onto new upstream t
 | 1 | `src/main/java/com/genymobile/scrcpy/device/DesktopConnection.java` | `SOCKET_NAME_PREFIX` `"scrcpy"` → `"uvs"` | Own abstract-socket namespace (`uvs_<scid>`), no collision with a concurrently running upstream scrcpy |
 | 2 | `build.gradle` | `versionName "5.1"` → `"uvs-5.1"` | The server verifies the client version string; makes the fork's protocol identity explicit |
 | 3 | `meson.build`, `build_without_gradle.sh`, `scripts/build-wrapper.sh` | removed | Only used by scrcpy's meson build; we build with Gradle |
+| 4 | `Options.java`, `Device.java`, `Server.java` | Added `list_apps_with_icons=true\|meta` option | Emits structured `UVS_APP\t<sys>\t<pkg>\t<label>\t<base64_png_96x96>` lines for the Windows GUI app dock and taskbar `.ico` caching |
 
 ## Planned (M2+)
 

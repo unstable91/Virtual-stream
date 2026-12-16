@@ -1,7 +1,10 @@
-//! Dedicated Win32 window thread managing all native Android app windows.
+//! Dedicated Win32 window thread managing all native Android app windows,
+//! each with a dedicated DXGI video child canvas, a sleek dark bottom navigation bar
+//! (Back, Home, Recents, Rotate, Screen Off), gesture support, and Windows 11 taskbar pinning.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
@@ -11,31 +14,41 @@ use parking_lot::Mutex;
 use tracing::debug;
 use uvs_proto::server_args::align16;
 use uvs_proto::{BUTTON_PRIMARY, ControlMsg, KeyAction, MotionAction, POINTER_ID_MOUSE};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, BeginPaint, EndPaint, FillRect, GetStockObject, HBRUSH, PAINTSTRUCT,
+    BLACK_BRUSH, BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreatePen, CreateSolidBrush,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect, GetStockObject, HBRUSH, HFONT,
+    InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, PS_SOLID, RoundRect, ScreenToClient,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
-    SPI_GETWORKAREA, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTSIZE,
+    LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow, PostQuitMessage, PostThreadMessageW,
+    RegisterClassExW, SPI_GETWORKAREA, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -46,20 +59,42 @@ use crate::input::{
 };
 
 const WM_UVS_WAKE: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const RESIZE_TIMER_ID: usize = 1;
 const RESIZE_DEBOUNCE_MS: u32 = 150;
+const NAV_BAR_DIP: i32 = 44;
 
-// System.AppUserModel.ID = {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, pid 5
+// Windows Shell AppUserModel property keys ({9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3})
+const AUMID_FMTID: windows::core::GUID =
+    windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
+const PKEY_APP_USER_MODEL_RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY {
+    fmtid: AUMID_FMTID,
+    pid: 2,
+};
+const PKEY_APP_USER_MODEL_RELAUNCH_ICON: PROPERTYKEY = PROPERTYKEY {
+    fmtid: AUMID_FMTID,
+    pid: 3,
+};
+const PKEY_APP_USER_MODEL_RELAUNCH_DISPLAY_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: AUMID_FMTID,
+    pid: 4,
+};
 const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
-    fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+    fmtid: AUMID_FMTID,
     pid: 5,
 };
 
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
     pub title: String,
-    /// Per-app AppUserModelID (`UnstableVS.App.<package>`) so Windows 11 groups each app separately.
+    /// Per-app AppUserModelID (`UnstableVS.App.<package>`) for separate taskbar buttons.
     pub aumid: String,
+    /// Optional taskbar pin relaunch command (`"C:\...\unstablevs.exe" launch <pkg>`).
+    pub relaunch_command: Option<String>,
+    /// Friendly display name when pinned to taskbar (e.g. "WhatsApp").
+    pub relaunch_display_name: Option<String>,
+    /// Optional `.ico` path for the window title bar and taskbar pin icon.
+    pub icon_path: Option<PathBuf>,
     /// Initial virtual display dimensions.
     pub video_width: u32,
     pub video_height: u32,
@@ -70,7 +105,7 @@ pub struct WindowConfig {
 #[derive(Debug, Clone)]
 pub enum WindowEvent {
     Control(ControlMsg),
-    /// Client area resized (renderer should call `ResizeBuffers`).
+    /// Video canvas resized (renderer should call `ResizeBuffers`).
     Resized {
         width: u32,
         height: u32,
@@ -81,6 +116,41 @@ pub enum WindowEvent {
         height: u16,
     },
     Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavButton {
+    Back,
+    Home,
+    Recents,
+    Rotate,
+    ScreenPower,
+}
+
+const NAV_BUTTONS: [NavButton; 5] = [
+    NavButton::Back,
+    NavButton::Home,
+    NavButton::Recents,
+    NavButton::Rotate,
+    NavButton::ScreenPower,
+];
+
+impl NavButton {
+    fn label(self, screen_off: bool) -> &'static str {
+        match self {
+            Self::Back => "◀",
+            Self::Home => "●",
+            Self::Recents => "▢",
+            Self::Rotate => "↻",
+            Self::ScreenPower => {
+                if screen_off {
+                    "☀"
+                } else {
+                    "☾"
+                }
+            }
+        }
+    }
 }
 
 enum WindowCmd {
@@ -107,14 +177,144 @@ enum WindowCmd {
 
 struct PerWindowState {
     id: u64,
+    parent_hwnd: HWND,
+    video_hwnd: HWND,
     event_tx: Sender<WindowEvent>,
-    win_w: u32,
-    win_h: u32,
+    /// Outer client area width/height (includes nav bar).
+    outer_w: u32,
+    outer_h: u32,
+    /// Video canvas child width/height (excludes nav bar).
+    canvas_w: u32,
+    canvas_h: u32,
+    nav_h: i32,
     vid_w: u32,
     vid_h: u32,
     flex_display: bool,
     left_down: bool,
+    /// Track start of bottom-edge swipe-up gesture (`Some((start_x, start_y))`).
+    bottom_swipe_start: Option<(i32, i32)>,
+    bottom_swipe_fired: bool,
     clip_seq: u64,
+    hovered_btn: Option<usize>,
+    pressed_btn: Option<usize>,
+    tracking_mouse: bool,
+    phone_screen_off: bool,
+    nav_font: HFONT,
+}
+
+impl PerWindowState {
+    fn nav_bar_rect(&self) -> RECT {
+        RECT {
+            left: 0,
+            top: (self.outer_h as i32 - self.nav_h).max(0),
+            right: self.outer_w as i32,
+            bottom: self.outer_h as i32,
+        }
+    }
+
+    fn button_rects(&self) -> [RECT; 5] {
+        let bar = self.nav_bar_rect();
+        let bar_w = (bar.right - bar.left).max(1);
+        let pad_y = 6.min((self.nav_h - 4).max(2) / 2);
+        let max_btn_w = 64;
+        let gap = 6;
+        let count = NAV_BUTTONS.len() as i32;
+        let btn_w = ((bar_w - gap * (count + 1)) / count).clamp(32, max_btn_w);
+        let total_w = count * btn_w + (count - 1) * gap;
+        let start_x = bar.left + (bar_w - total_w) / 2;
+
+        let mut rects = [RECT::default(); 5];
+        for (i, slot) in rects.iter_mut().enumerate() {
+            let x = start_x + (i as i32) * (btn_w + gap);
+            *slot = RECT {
+                left: x,
+                top: bar.top + pad_y,
+                right: x + btn_w,
+                bottom: bar.bottom - pad_y,
+            };
+        }
+        rects
+    }
+
+    fn hit_test_nav(&self, x: i32, y: i32) -> Option<usize> {
+        let rects = self.button_rects();
+        for (i, r) in rects.iter().enumerate() {
+            if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn trigger_nav(&mut self, btn: NavButton) {
+        match btn {
+            NavButton::Back => {
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::BackOrScreenOn {
+                        action: KeyAction::Down,
+                    }));
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::BackOrScreenOn {
+                        action: KeyAction::Up,
+                    }));
+            }
+            NavButton::Home => {
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
+                        action: KeyAction::Down,
+                        keycode: AKEYCODE_HOME,
+                        repeat: 0,
+                        meta_state: 0,
+                    }));
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
+                        action: KeyAction::Up,
+                        keycode: AKEYCODE_HOME,
+                        repeat: 0,
+                        meta_state: 0,
+                    }));
+            }
+            NavButton::Recents => {
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
+                        action: KeyAction::Down,
+                        keycode: AKEYCODE_APP_SWITCH,
+                        repeat: 0,
+                        meta_state: 0,
+                    }));
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
+                        action: KeyAction::Up,
+                        keycode: AKEYCODE_APP_SWITCH,
+                        repeat: 0,
+                        meta_state: 0,
+                    }));
+            }
+            NavButton::Rotate => {
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::RotateDevice));
+            }
+            NavButton::ScreenPower => {
+                self.phone_screen_off = !self.phone_screen_off;
+                let _ = self
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::SetDisplayPower {
+                        on: !self.phone_screen_off,
+                    }));
+                unsafe {
+                    let bar = self.nav_bar_rect();
+                    let _ = InvalidateRect(Some(self.parent_hwnd), Some(&bar), false);
+                }
+            }
+        }
+    }
 }
 
 struct ThreadRegistry {
@@ -123,6 +323,7 @@ struct ThreadRegistry {
 
 pub struct WindowHandle {
     id: u64,
+    /// `HWND` of the video canvas child window (pass this to `VideoRenderer::for_hwnd`).
     pub hwnd: isize,
     pub initial_client_size: (u32, u32),
     pub events: Receiver<WindowEvent>,
@@ -247,25 +448,36 @@ fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, Wi
             }
         };
 
-        let class_name = w!("UnstableVSAppWindow");
-        let wc = WNDCLASSEXW {
+        let parent_class = w!("UnstableVSAppWindow");
+        let wc_parent = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wnd_proc),
+            lpfnWndProc: Some(parent_wnd_proc),
             hInstance: hinstance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-            lpszClassName: class_name,
+            lpszClassName: parent_class,
             ..Default::default()
         };
 
-        if RegisterClassExW(&wc) == 0 {
+        let video_class = w!("UnstableVSVideoCanvas");
+        let wc_video = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(video_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: video_class,
+            ..Default::default()
+        };
+
+        if RegisterClassExW(&wc_parent) == 0 || RegisterClassExW(&wc_video) == 0 {
             let _ = ready_tx.send(Err(WinError::Win32("RegisterClassExW failed".into())));
             CoUninitialize();
             return;
         }
 
-        // Force a message queue to exist before advertising our thread ID.
         let mut msg = MSG::default();
         let tid = GetCurrentThreadId();
         let _ = ready_tx.send(Ok(tid));
@@ -281,7 +493,7 @@ fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, Wi
             }
             if msg.hwnd.0.is_null() && msg.message == WM_UVS_WAKE {
                 while let Ok(cmd) = cmd_rx.try_recv() {
-                    if !handle_cmd(cmd, hinstance.into(), class_name, &mut reg) {
+                    if !handle_cmd(cmd, hinstance.into(), parent_class, video_class, &mut reg) {
                         PostQuitMessage(0);
                         break;
                     }
@@ -302,7 +514,8 @@ fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, Wi
 unsafe fn handle_cmd(
     cmd: WindowCmd,
     hinstance: windows::Win32::Foundation::HINSTANCE,
-    class_name: PCWSTR,
+    parent_class: PCWSTR,
+    video_class: PCWSTR,
     reg: &mut ThreadRegistry,
 ) -> bool {
     match cmd {
@@ -312,11 +525,13 @@ unsafe fn handle_cmd(
             event_tx,
             reply,
         } => {
-            let res = unsafe { create_native_window(id, &cfg, event_tx, hinstance, class_name) };
+            let res = unsafe {
+                create_native_window(id, &cfg, event_tx, hinstance, parent_class, video_class)
+            };
             match res {
-                Ok((hwnd, w, h)) => {
-                    reg.hwnds.insert(id, hwnd);
-                    let _ = reply.send(Ok((hwnd.0 as isize, w, h)));
+                Ok((parent_hwnd, video_hwnd, w, h)) => {
+                    reg.hwnds.insert(id, parent_hwnd);
+                    let _ = reply.send(Ok((video_hwnd.0 as isize, w, h)));
                 }
                 Err(e) => {
                     let _ = reply.send(Err(e));
@@ -356,8 +571,9 @@ unsafe fn create_native_window(
     cfg: &WindowConfig,
     event_tx: Sender<WindowEvent>,
     hinstance: windows::Win32::Foundation::HINSTANCE,
-    class_name: PCWSTR,
-) -> Result<(HWND, u32, u32), WinError> {
+    parent_class: PCWSTR,
+    video_class: PCWSTR,
+) -> Result<(HWND, HWND, u32, u32), WinError> {
     let mut work = RECT::default();
     let _ = unsafe {
         SystemParametersInfoW(
@@ -369,37 +585,31 @@ unsafe fn create_native_window(
     };
     let work_w = (work.right - work.left).max(800) as u32;
     let work_h = (work.bottom - work.top).max(600) as u32;
-    let (client_w, client_h) =
-        compute_initial_window_size(cfg.video_width, cfg.video_height, work_w, work_h);
+    let (canvas_w, canvas_h) = compute_initial_window_size(
+        cfg.video_width,
+        cfg.video_height,
+        work_w,
+        work_h.saturating_sub(NAV_BAR_DIP as u32 + 40),
+    );
+    let nav_h = NAV_BAR_DIP;
+    let outer_w = canvas_w;
+    let outer_h = canvas_h + nav_h as u32;
 
-    let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
     let ex_style = WS_EX_APPWINDOW;
     let mut rect = RECT {
         left: 0,
         top: 0,
-        right: client_w as i32,
-        bottom: client_h as i32,
+        right: outer_w as i32,
+        bottom: outer_h as i32,
     };
     let _ = unsafe { AdjustWindowRectEx(&mut rect, style, false, ex_style) };
 
     let title_w = HSTRING::from(&cfg.title);
-    let state = Box::new(PerWindowState {
-        id,
-        event_tx,
-        win_w: client_w,
-        win_h: client_h,
-        vid_w: cfg.video_width.max(1),
-        vid_h: cfg.video_height.max(1),
-        flex_display: cfg.flex_display,
-        left_down: false,
-        clip_seq: 1,
-    });
-    let state_ptr = Box::into_raw(state);
-
-    let hwnd = unsafe {
+    let parent_hwnd = unsafe {
         CreateWindowExW(
             ex_style,
-            class_name,
+            parent_class,
             &title_w,
             style,
             CW_USEDEFAULT,
@@ -412,39 +622,163 @@ unsafe fn create_native_window(
             None,
         )
     }
+    .map_err(|e| WinError::Win32(e.to_string()))?;
+
+    // Windows 11 dark title bar.
+    let dark: i32 = 1;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            parent_hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+
+    // Scale nav bar by actual monitor DPI.
+    let dpi = unsafe { GetDpiForWindow(parent_hwnd) }.max(96) as i32;
+    let scaled_nav_h = (NAV_BAR_DIP * dpi) / 96;
+    let mut actual = RECT::default();
+    let _ = unsafe { GetClientRect(parent_hwnd, &mut actual) };
+    let aw = (actual.right - actual.left).max(1) as u32;
+    let ah = (actual.bottom - actual.top).max(1) as u32;
+    let cw = aw;
+    let ch = ah.saturating_sub(scaled_nav_h as u32).max(1);
+
+    let video_hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            video_class,
+            w!(""),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            cw as i32,
+            ch as i32,
+            Some(parent_hwnd),
+            None,
+            Some(hinstance),
+            None,
+        )
+    }
     .map_err(|e| {
-        unsafe { drop(Box::from_raw(state_ptr)) };
+        let _ = unsafe { DestroyWindow(parent_hwnd) };
         WinError::Win32(e.to_string())
     })?;
 
+    let font_h = -((18 * dpi) / 96);
+    let nav_font = unsafe {
+        CreateFontW(
+            font_h,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            FONT_CHARSET(0),
+            FONT_OUTPUT_PRECISION(0),
+            FONT_CLIP_PRECISION(0),
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI Symbol"),
+        )
+    };
+
+    let state = Box::new(PerWindowState {
+        id,
+        parent_hwnd,
+        video_hwnd,
+        event_tx,
+        outer_w: aw,
+        outer_h: ah,
+        canvas_w: cw,
+        canvas_h: ch,
+        nav_h: scaled_nav_h,
+        vid_w: cfg.video_width.max(1),
+        vid_h: cfg.video_height.max(1),
+        flex_display: cfg.flex_display,
+        left_down: false,
+        bottom_swipe_start: None,
+        bottom_swipe_fired: false,
+        clip_seq: 1,
+        hovered_btn: None,
+        pressed_btn: None,
+        tracking_mouse: false,
+        phone_screen_off: false,
+        nav_font,
+    });
+    let state_ptr = Box::into_raw(state);
+
     unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-        if let Err(e) = set_window_aumid(hwnd, &cfg.aumid) {
-            debug!(error = %e, aumid = %cfg.aumid, "Could not set window AppUserModelID");
+        SetWindowLongPtrW(parent_hwnd, GWLP_USERDATA, state_ptr as isize);
+        SetWindowLongPtrW(video_hwnd, GWLP_USERDATA, state_ptr as isize);
+
+        if let Some(ico) = &cfg.icon_path {
+            set_window_icon(parent_hwnd, ico);
         }
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        if let Err(e) = set_window_shell_props(parent_hwnd, cfg) {
+            debug!(error = %e, aumid = %cfg.aumid, "Could not set window AppUserModel properties");
+        }
+        let _ = ShowWindow(parent_hwnd, SW_SHOW);
+        let _ = SetFocus(Some(parent_hwnd));
     }
 
-    let mut actual = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut actual) };
-    let aw = (actual.right - actual.left).max(1) as u32;
-    let ah = (actual.bottom - actual.top).max(1) as u32;
-    unsafe {
-        (*state_ptr).win_w = aw;
-        (*state_ptr).win_h = ah;
-    }
-
-    Ok((hwnd, aw, ah))
+    Ok((parent_hwnd, video_hwnd, cw, ch))
 }
 
-unsafe fn set_window_aumid(hwnd: HWND, aumid: &str) -> Result<(), String> {
+unsafe fn set_window_icon(hwnd: HWND, ico_path: &Path) {
+    let wide = HSTRING::from(ico_path.as_os_str());
+    if let Ok(hicon) = unsafe {
+        LoadImageW(
+            None,
+            &wide,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_LOADFROMFILE | LR_DEFAULTSIZE,
+        )
+    } {
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(hicon.0 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(hicon.0 as isize)),
+            );
+        }
+    }
+}
+
+unsafe fn set_window_shell_props(hwnd: HWND, cfg: &WindowConfig) -> Result<(), String> {
     let store: IPropertyStore =
         unsafe { SHGetPropertyStoreForWindow(hwnd) }.map_err(|e| e.to_string())?;
-    let prop = PROPVARIANT::from(aumid);
+    let aumid = PROPVARIANT::from(cfg.aumid.as_str());
     unsafe {
         store
-            .SetValue(&PKEY_APP_USER_MODEL_ID, &prop)
+            .SetValue(&PKEY_APP_USER_MODEL_ID, &aumid)
             .map_err(|e| e.to_string())?;
+        if let Some(cmd) = &cfg.relaunch_command {
+            let v = PROPVARIANT::from(cmd.as_str());
+            let _ = store.SetValue(&PKEY_APP_USER_MODEL_RELAUNCH_COMMAND, &v);
+        }
+        if let Some(name) = &cfg.relaunch_display_name {
+            let v = PROPVARIANT::from(name.as_str());
+            let _ = store.SetValue(&PKEY_APP_USER_MODEL_RELAUNCH_DISPLAY_NAME, &v);
+        }
+        if let Some(ico) = &cfg.icon_path
+            && let Some(s) = ico.to_str()
+        {
+            let v = PROPVARIANT::from(s);
+            let _ = store.SetValue(&PKEY_APP_USER_MODEL_RELAUNCH_ICON, &v);
+        }
         store.Commit().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -472,7 +806,80 @@ fn unpack_xy(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
-unsafe extern "system" fn wnd_proc(
+unsafe fn paint_nav_bar(hwnd: HWND, st: &PerWindowState) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    let bar = st.nav_bar_rect();
+
+    unsafe {
+        // Dark surface background (#16161A)
+        let bg = CreateSolidBrush(COLORREF(0x001A_1616));
+        let _ = FillRect(hdc, &bar, bg);
+        let _ = DeleteObject(bg.into());
+
+        // Subtle 1px top separator (#2A2A32)
+        let sep_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0032_2A2A));
+        let old_pen = SelectObject(hdc, sep_pen.into());
+        let _ = MoveToEx(hdc, bar.left, bar.top, None);
+        let _ = LineTo(hdc, bar.right, bar.top);
+        SelectObject(hdc, old_pen);
+        let _ = DeleteObject(sep_pen.into());
+
+        let old_font = SelectObject(hdc, st.nav_font.into());
+        SetBkMode(hdc, TRANSPARENT);
+
+        let rects = st.button_rects();
+        for (i, (btn, rect)) in NAV_BUTTONS.iter().zip(rects.iter()).enumerate() {
+            let is_pressed = st.pressed_btn == Some(i);
+            let is_hovered = st.hovered_btn == Some(i);
+            let is_active = *btn == NavButton::ScreenPower && st.phone_screen_off;
+
+            let fill_col = if is_pressed {
+                Some(COLORREF(0x0052_4236))
+            } else if is_active {
+                Some(COLORREF(0x0090_5222)) // accent blue when phone screen is off
+            } else if is_hovered {
+                Some(COLORREF(0x0032_2C28))
+            } else {
+                None
+            };
+
+            if let Some(col) = fill_col {
+                let br = CreateSolidBrush(col);
+                let pen = CreatePen(PS_SOLID, 1, col);
+                let ob = SelectObject(hdc, br.into());
+                let op = SelectObject(hdc, pen.into());
+                let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 10, 10);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                let _ = DeleteObject(br.into());
+                let _ = DeleteObject(pen.into());
+            }
+
+            let text_col = if is_active || is_hovered || is_pressed {
+                COLORREF(0x00FF_FFFF)
+            } else {
+                COLORREF(0x00C8_C4C0)
+            };
+            SetTextColor(hdc, text_col);
+            let mut r = *rect;
+            let mut wide: Vec<u16> = btn.label(st.phone_screen_off).encode_utf16().collect();
+            let _ = DrawTextW(
+                hdc,
+                &mut wide,
+                &mut r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
+        SelectObject(hdc, old_font);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Parent window: hosts the video canvas child, renders & handles the bottom nav bar,
+/// and receives keyboard focus/shortcuts.
+unsafe extern "system" fn parent_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -485,22 +892,34 @@ unsafe extern "system" fn wnd_proc(
     let st = unsafe { &mut *ptr };
 
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            let _ = unsafe { FillRect(hdc, &ps.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0)) };
-            let _ = unsafe { EndPaint(hwnd, &ps) };
+            unsafe { paint_nav_bar(hwnd, st) };
             LRESULT(0)
         }
         WM_SIZE => {
             let w = (lparam.0 & 0xffff) as u32;
             let h = ((lparam.0 >> 16) & 0xffff) as u32;
             if w > 0 && h > 0 {
-                st.win_w = w;
-                st.win_h = h;
+                st.outer_w = w;
+                st.outer_h = h;
+                st.canvas_w = w;
+                st.canvas_h = h.saturating_sub(st.nav_h as u32).max(1);
+                unsafe {
+                    let _ = MoveWindow(
+                        st.video_hwnd,
+                        0,
+                        0,
+                        st.canvas_w as i32,
+                        st.canvas_h as i32,
+                        true,
+                    );
+                    let bar = st.nav_bar_rect();
+                    let _ = InvalidateRect(Some(hwnd), Some(&bar), false);
+                }
                 let _ = st.event_tx.send(WindowEvent::Resized {
-                    width: w,
-                    height: h,
+                    width: st.canvas_w,
+                    height: st.canvas_h,
                 });
                 if st.flex_display {
                     unsafe {
@@ -513,10 +932,9 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam.0 == RESIZE_TIMER_ID {
                 let _ = unsafe { KillTimer(Some(hwnd), RESIZE_TIMER_ID) };
-                if st.flex_display && st.win_w >= 160 && st.win_h >= 160 {
-                    // Preserve high enough resolution while aligning to 16px for MediaTek encoders.
-                    let rw = align16(st.win_w).min(u16::MAX as u32) as u16;
-                    let rh = align16(st.win_h).min(u16::MAX as u32) as u16;
+                if st.flex_display && st.canvas_w >= 160 && st.canvas_h >= 160 {
+                    let rw = align16(st.canvas_w).min(u16::MAX as u32) as u16;
+                    let rh = align16(st.canvas_h).min(u16::MAX as u32) as u16;
                     let _ = st.event_tx.send(WindowEvent::FlexResize {
                         width: rw,
                         height: rh,
@@ -525,9 +943,129 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if st.hovered_btn.is_some()
+                && let Ok(hand) = unsafe { LoadCursorW(None, IDC_HAND) }
+            {
+                unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursor(Some(hand)) };
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = unpack_xy(lparam);
+            if !st.tracking_mouse {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = unsafe { TrackMouseEvent(&mut tme) };
+                st.tracking_mouse = true;
+            }
+            let hit = st.hit_test_nav(x, y);
+            if hit != st.hovered_btn {
+                st.hovered_btn = hit;
+                let bar = st.nav_bar_rect();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), Some(&bar), false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            st.tracking_mouse = false;
+            if st.hovered_btn.is_some() || st.pressed_btn.is_some() {
+                st.hovered_btn = None;
+                st.pressed_btn = None;
+                let bar = st.nav_bar_rect();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), Some(&bar), false);
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = unpack_xy(lparam);
-            if let Some(pos) = map_client_to_video(x, y, st.win_w, st.win_h, st.vid_w, st.vid_h) {
+            st.pressed_btn = st.hit_test_nav(x, y);
+            if st.pressed_btn.is_some() {
+                let bar = st.nav_bar_rect();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), Some(&bar), false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = unpack_xy(lparam);
+            let hit = st.hit_test_nav(x, y);
+            if let Some(idx) = st.pressed_btn.take() {
+                if hit == Some(idx) {
+                    st.trigger_nav(NAV_BUTTONS[idx]);
+                }
+                let bar = st.nav_bar_rect();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), Some(&bar), false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => unsafe {
+            handle_keyboard(st, msg, wparam, lparam, hwnd)
+        },
+        WM_CHAR => handle_char(st, wparam),
+        WM_CLOSE => {
+            let _ = st.event_tx.send(WindowEvent::Closed);
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            debug!(window_id = st.id, "Win32 window destroyed");
+            let _ = st.event_tx.send(WindowEvent::Closed);
+            unsafe {
+                SetWindowLongPtrW(st.video_hwnd, GWLP_USERDATA, 0);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if !st.nav_font.0.is_null() {
+                    let _ = DeleteObject(st.nav_font.into());
+                }
+                drop(Box::from_raw(ptr));
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Child video canvas: DXGI swapchain presents here; receives all pointer/touch/scroll/gesture input.
+unsafe extern "system" fn video_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut PerWindowState;
+    if ptr.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let st = unsafe { &mut *ptr };
+
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_LBUTTONDOWN => {
+            let _ = unsafe { SetFocus(Some(st.parent_hwnd)) };
+            let (x, y) = unpack_xy(lparam);
+            // Detect start of bottom-edge swipe-up gesture (last 18px of video canvas).
+            if st.canvas_h > 40 && y >= (st.canvas_h as i32 - 18) {
+                st.bottom_swipe_start = Some((x, y));
+                st.bottom_swipe_fired = false;
+            } else {
+                st.bottom_swipe_start = None;
+                st.bottom_swipe_fired = false;
+            }
+            if let Some(pos) =
+                map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+            {
                 st.left_down = true;
                 unsafe { SetCapture(hwnd) };
                 let _ = st
@@ -546,7 +1084,31 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEMOVE => {
             if st.left_down {
                 let (x, y) = unpack_xy(lparam);
-                if let Some(pos) = map_client_to_video(x, y, st.win_w, st.win_h, st.vid_w, st.vid_h)
+                if let Some((_sx, sy)) = st.bottom_swipe_start
+                    && !st.bottom_swipe_fired
+                    && (sy - y) >= 48
+                {
+                    st.bottom_swipe_fired = true;
+                    if let Some(pos) =
+                        map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+                    {
+                        let _ = st
+                            .event_tx
+                            .send(WindowEvent::Control(ControlMsg::InjectTouch {
+                                action: MotionAction::Cancel,
+                                pointer_id: POINTER_ID_MOUSE,
+                                position: pos,
+                                pressure: 0.0,
+                                action_button: 0,
+                                buttons: 0,
+                            }));
+                    }
+                    st.trigger_nav(NavButton::Home);
+                    return LRESULT(0);
+                }
+                if !st.bottom_swipe_fired
+                    && let Some(pos) =
+                        map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
                 {
                     let _ = st
                         .event_tx
@@ -565,20 +1127,26 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONUP => {
             if st.left_down {
                 st.left_down = false;
+                st.bottom_swipe_start = None;
+                let was_gesture = st.bottom_swipe_fired;
+                st.bottom_swipe_fired = false;
                 let _ = unsafe { ReleaseCapture() };
-                let (x, y) = unpack_xy(lparam);
-                if let Some(pos) = map_client_to_video(x, y, st.win_w, st.win_h, st.vid_w, st.vid_h)
-                {
-                    let _ = st
-                        .event_tx
-                        .send(WindowEvent::Control(ControlMsg::InjectTouch {
-                            action: MotionAction::Up,
-                            pointer_id: POINTER_ID_MOUSE,
-                            position: pos,
-                            pressure: 0.0,
-                            action_button: BUTTON_PRIMARY,
-                            buttons: 0,
-                        }));
+                if !was_gesture {
+                    let (x, y) = unpack_xy(lparam);
+                    if let Some(pos) =
+                        map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+                    {
+                        let _ = st
+                            .event_tx
+                            .send(WindowEvent::Control(ControlMsg::InjectTouch {
+                                action: MotionAction::Up,
+                                pointer_id: POINTER_ID_MOUSE,
+                                position: pos,
+                                pressure: 0.0,
+                                action_button: BUTTON_PRIMARY,
+                                buttons: 0,
+                            }));
+                    }
                 }
             }
             LRESULT(0)
@@ -621,16 +1189,24 @@ unsafe extern "system" fn wnd_proc(
                 }));
             LRESULT(0)
         }
+        WM_XBUTTONDOWN => {
+            let xbtn = ((wparam.0 >> 16) & 0xffff) as u16;
+            if xbtn == 1 {
+                st.trigger_nav(NavButton::Back);
+            } else if xbtn == 2 {
+                st.trigger_nav(NavButton::Recents);
+            }
+            LRESULT(1)
+        }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
-            // Screen coords -> client coords
-            let mut pt = windows::Win32::Foundation::POINT {
+            let mut pt = POINT {
                 x: (lparam.0 & 0xffff) as i16 as i32,
                 y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
             };
-            let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt) };
+            let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
             if let Some(pos) =
-                map_client_to_video(pt.x, pt.y, st.win_w, st.win_h, st.vid_w, st.vid_h)
+                map_client_to_video(pt.x, pt.y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
             {
                 let (hscroll, vscroll) = if msg == WM_MOUSEWHEEL {
                     (0.0, delta)
@@ -648,108 +1224,112 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
-            let vk = wparam.0 as u16;
-            let action = if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                KeyAction::Down
-            } else {
-                KeyAction::Up
-            };
-            let meta = current_android_meta();
-            let alt = (meta & AndroidMeta::ALT_ON) != 0;
-            let ctrl = (meta & AndroidMeta::CTRL_ON) != 0;
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => unsafe {
+            handle_keyboard(st, msg, wparam, lparam, hwnd)
+        },
+        WM_CHAR => handle_char(st, wparam),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
 
-            // Built-in navigation shortcuts: Alt+Left = Back, Alt+H = Home, Alt+S = App Switch
-            if alt && !ctrl {
-                match vk {
-                    0x25 => {
-                        let _ = st
-                            .event_tx
-                            .send(WindowEvent::Control(ControlMsg::BackOrScreenOn { action }));
-                        return LRESULT(0);
-                    }
-                    0x48 => {
-                        let _ = st
-                            .event_tx
-                            .send(WindowEvent::Control(ControlMsg::InjectKeycode {
-                                action,
-                                keycode: AKEYCODE_HOME,
-                                repeat: 0,
-                                meta_state: 0,
-                            }));
-                        return LRESULT(0);
-                    }
-                    0x53 => {
-                        let _ = st
-                            .event_tx
-                            .send(WindowEvent::Control(ControlMsg::InjectKeycode {
-                                action,
-                                keycode: AKEYCODE_APP_SWITCH,
-                                repeat: 0,
-                                meta_state: 0,
-                            }));
-                        return LRESULT(0);
-                    }
-                    _ => {}
-                }
+unsafe fn handle_keyboard(
+    st: &mut PerWindowState,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    hwnd: HWND,
+) -> LRESULT {
+    let vk = wparam.0 as u16;
+    let action = if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+        KeyAction::Down
+    } else {
+        KeyAction::Up
+    };
+    let meta = current_android_meta();
+    let alt = (meta & AndroidMeta::ALT_ON) != 0;
+    let ctrl = (meta & AndroidMeta::CTRL_ON) != 0;
+
+    if alt && !ctrl {
+        match vk {
+            0x25 => {
+                let _ = st
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::BackOrScreenOn { action }));
+                return LRESULT(0);
             }
-
-            if let Some(keycode) = vk_to_android_keycode(vk, ctrl || alt) {
-                let repeat = if action == KeyAction::Down && (lparam.0 & (1 << 30)) != 0 {
-                    1
-                } else {
-                    0
-                };
+            0x48 => {
                 let _ = st
                     .event_tx
                     .send(WindowEvent::Control(ControlMsg::InjectKeycode {
                         action,
-                        keycode,
-                        repeat,
-                        meta_state: meta,
+                        keycode: AKEYCODE_HOME,
+                        repeat: 0,
+                        meta_state: 0,
                     }));
                 return LRESULT(0);
             }
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-        }
-        WM_CHAR => {
-            let meta = current_android_meta();
-            if (meta & (AndroidMeta::CTRL_ON | AndroidMeta::ALT_ON)) != 0 {
+            0x53 => {
+                let _ = st
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
+                        action,
+                        keycode: AKEYCODE_APP_SWITCH,
+                        repeat: 0,
+                        meta_state: 0,
+                    }));
                 return LRESULT(0);
             }
-            if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                if is_direct_injectable_char(ch) {
-                    let _ = st
-                        .event_tx
-                        .send(WindowEvent::Control(ControlMsg::InjectText(ch.to_string())));
-                } else if !ch.is_control() {
-                    // Unicode fallback (accented, Indic, emoji): set clipboard + paste.
-                    st.clip_seq = st.clip_seq.wrapping_add(1);
-                    let _ = st
-                        .event_tx
-                        .send(WindowEvent::Control(ControlMsg::SetClipboard {
-                            sequence: st.clip_seq,
-                            paste: true,
-                            text: ch.to_string(),
-                        }));
-                }
+            0x52 if action == KeyAction::Down => {
+                st.trigger_nav(NavButton::Rotate);
+                return LRESULT(0);
             }
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            let _ = st.event_tx.send(WindowEvent::Closed);
-            let _ = unsafe { DestroyWindow(hwnd) };
-            LRESULT(0)
-        }
-        WM_DESTROY => {
-            debug!(window_id = st.id, "Win32 window destroyed");
-            let _ = st.event_tx.send(WindowEvent::Closed);
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr));
+            0x4F if action == KeyAction::Down => {
+                st.trigger_nav(NavButton::ScreenPower);
+                return LRESULT(0);
             }
-            LRESULT(0)
+            _ => {}
         }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+
+    if let Some(keycode) = vk_to_android_keycode(vk, ctrl || alt) {
+        let repeat = if action == KeyAction::Down && (lparam.0 & (1 << 30)) != 0 {
+            1
+        } else {
+            0
+        };
+        let _ = st
+            .event_tx
+            .send(WindowEvent::Control(ControlMsg::InjectKeycode {
+                action,
+                keycode,
+                repeat,
+                meta_state: meta,
+            }));
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn handle_char(st: &mut PerWindowState, wparam: WPARAM) -> LRESULT {
+    let meta = current_android_meta();
+    if (meta & (AndroidMeta::CTRL_ON | AndroidMeta::ALT_ON)) != 0 {
+        return LRESULT(0);
+    }
+    if let Some(ch) = char::from_u32(wparam.0 as u32) {
+        if is_direct_injectable_char(ch) {
+            let _ = st
+                .event_tx
+                .send(WindowEvent::Control(ControlMsg::InjectText(ch.to_string())));
+        } else if !ch.is_control() {
+            st.clip_seq = st.clip_seq.wrapping_add(1);
+            let _ = st
+                .event_tx
+                .send(WindowEvent::Control(ControlMsg::SetClipboard {
+                    sequence: st.clip_seq,
+                    paste: true,
+                    text: ch.to_string(),
+                }));
+        }
+    }
+    LRESULT(0)
 }

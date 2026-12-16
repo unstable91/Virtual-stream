@@ -5,6 +5,7 @@ members = [
     "desktop/uvs-adb",
     "desktop/uvs-media",
     "desktop/uvs-win",
+    "desktop/uvs-ui",
     "desktop/uvs-app",
 ]
 
@@ -20,6 +21,7 @@ uvs-proto = { path = "desktop/uvs-proto" }
 uvs-adb = { path = "desktop/uvs-adb" }
 uvs-media = { path = "desktop/uvs-media" }
 uvs-win = { path = "desktop/uvs-win" }
+uvs-ui = { path = "desktop/uvs-ui" }
 
 anyhow = "1"
 thiserror = "2"
@@ -39,6 +41,11 @@ qrcode = { version = "0.15", default-features = false }
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format"] }
 cpal = "0.18"
 windows = "0.101"
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+tray-icon = "0.28"
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "backend-winit", "renderer-software", "std"] }
+slint-build = "1.19"
 
 [profile.release]
 lto = "thin"

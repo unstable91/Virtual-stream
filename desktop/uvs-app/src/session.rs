@@ -1,13 +1,16 @@
-//! End-to-end virtual-display app session orchestration:
-//! server jar deployment, ADB forwarding, `app_process` lifecycle, media streaming,
-//! control forwarding, bench mode, and auto-reconnect.
+//! Multi-window virtual-display & phone-mirror session orchestration:
+//! shared D3D11Context + WindowManager, server deployment, ADB forwarding,
+//! audio claim arbitration, Windows 11 taskbar pinning, and auto-reconnect.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, bounded};
+use parking_lot::Mutex;
 use rand::RngExt;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -38,7 +41,13 @@ pub fn server_jar_sha256() -> String {
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     pub serial: Option<String>,
-    pub package: String,
+    /// `Some(pkg)` launches an isolated virtual display for that app;
+    /// `None` mirrors the phone's main screen directly with full navigation controls.
+    pub package: Option<String>,
+    /// Friendly window title (e.g. "WhatsApp" or "Phone Screen").
+    pub display_name: Option<String>,
+    /// Optional `.ico` path for the window titlebar and Windows 11 taskbar pinning.
+    pub icon_path: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
@@ -52,6 +61,52 @@ pub struct LaunchOptions {
     pub debug_hud: bool,
 }
 
+impl LaunchOptions {
+    pub fn session_key(&self) -> String {
+        self.package
+            .clone()
+            .unwrap_or_else(|| "__phone_screen__".to_string())
+    }
+}
+
+/// Shared host state supporting multiple simultaneous Android app windows on one GPU device
+/// and one Win32 GUI thread.
+pub struct SessionHost {
+    pub d3d: D3DContext,
+    pub win_mgr: Arc<WindowManager>,
+    audio_claimed: Arc<AtomicBool>,
+    active: Mutex<HashMap<String, Arc<WindowHandle>>>,
+}
+
+impl SessionHost {
+    pub fn new() -> Result<Arc<Self>> {
+        let d3d = D3DContext::new().context("init shared D3D11 context")?;
+        let win_mgr = WindowManager::spawn().context("start Win32 window thread")?;
+        Ok(Arc::new(Self {
+            d3d,
+            win_mgr,
+            audio_claimed: Arc::new(AtomicBool::new(false)),
+            active: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    pub fn active_keys(&self) -> Vec<String> {
+        self.active.lock().keys().cloned().collect()
+    }
+
+    pub fn close_all(&self) {
+        let handles: Vec<Arc<WindowHandle>> = self.active.lock().drain().map(|(_, h)| h).collect();
+        for h in handles {
+            h.close();
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.close_all();
+        self.win_mgr.shutdown();
+    }
+}
+
 /// Push `uvs-server.jar` to `/data/local/tmp` only if the device's hash differs.
 pub async fn ensure_server_deployed(adb: &AdbClient, serial: &str) -> Result<()> {
     let want = server_jar_sha256();
@@ -61,7 +116,6 @@ pub async fn ensure_server_deployed(adb: &AdbClient, serial: &str) -> Result<()>
     if let Ok(out) = check {
         let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if got == want {
-            // Also verify the jar itself is still present (scrcpy cleanup=true unlinks it on start).
             let exists = adb
                 .shell_exec(serial, &format!("test -f {REMOTE_SERVER_PATH}"))
                 .await;
@@ -97,10 +151,9 @@ pub async fn resolve_device(adb: &AdbClient, requested: Option<&str>) -> Result<
         return Ok(dev);
     }
 
-    // Try auto-connecting via mDNS `_adb-tls-connect._tcp` for up to 5 seconds.
     info!("No matching online ADB device yet; scanning mDNS for wireless debugging...");
     if let Ok(mut disc) = DiscoveryHandle::start() {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
         while let Ok(Some(svc)) = tokio::time::timeout(
             deadline.saturating_duration_since(tokio::time::Instant::now()),
             disc.rx.recv(),
@@ -131,7 +184,6 @@ pub async fn resolve_device(adb: &AdbClient, requested: Option<&str>) -> Result<
         disc.shutdown();
     }
 
-    // Fallback: ask `adb mdns services` in case port 5353 was contended on Windows.
     if let Ok(svcs) = adb.mdns_services_cli().await {
         for (_name, kind, ep) in svcs {
             if kind.contains("_adb-tls-connect") && adb.connect_wireless(&ep).await.is_ok() {
@@ -143,12 +195,10 @@ pub async fn resolve_device(adb: &AdbClient, requested: Option<&str>) -> Result<
         }
     }
 
-    bail!(
-        "No online Android device found. Pair via `unstablevs pair` or connect over USB/Wireless debugging."
-    )
+    bail!("No online Android device found. Pair via Wireless debugging or plug in USB.")
 }
 
-fn pick_online_device(devices: &[DeviceInfo], requested: Option<&str>) -> Option<DeviceInfo> {
+pub fn pick_online_device(devices: &[DeviceInfo], requested: Option<&str>) -> Option<DeviceInfo> {
     let online: Vec<&DeviceInfo> = devices
         .iter()
         .filter(|d| d.state == DeviceState::Device)
@@ -163,7 +213,7 @@ fn pick_online_device(devices: &[DeviceInfo], requested: Option<&str>) -> Option
     }
 }
 
-/// Run a one-shot server info command (`list_apps=true` or `list_encoders=true`).
+/// Run a one-shot server info command (`list_apps=true`, `list_apps_with_icons=...`, `list_encoders=true`).
 pub async fn run_server_query(
     adb: &AdbClient,
     serial: &str,
@@ -184,7 +234,6 @@ pub async fn run_server_query(
     Ok(combined)
 }
 
-/// Connected server transport handles for one streaming attempt.
 struct ActiveTransport {
     local_port: u16,
     device_name: String,
@@ -205,8 +254,7 @@ async fn start_server_transport(
 ) -> Result<ActiveTransport> {
     ensure_server_deployed(adb, serial).await?;
 
-    let mut rng = rand::rng();
-    let scid: u32 = rng.random_range(1..0x7fff_ffff);
+    let scid: u32 = rand::rng().random_range(1..0x7fff_ffff);
     let remote = format!("localabstract:{}", socket_name(Some(scid)));
     let local_port = adb
         .forward_ephemeral(serial, &remote)
@@ -220,9 +268,16 @@ async fn start_server_transport(
     sargs.max_fps = Some(opts.max_fps);
     sargs.video_encoder = opts.video_encoder.clone();
     sargs.audio = with_audio;
-    sargs.flex_display = opts.flex_display;
-    // Keep the jar on disk between reconnects so we don't re-push 734 KB every reconnect.
     sargs.cleanup = false;
+
+    if opts.package.is_some() {
+        sargs.flex_display = opts.flex_display;
+    } else {
+        // Direct Phone Screen mirror mode: capture display 0 and wake the screen.
+        sargs.new_display = None;
+        sargs.flex_display = false;
+        sargs.power_on = true;
+    }
 
     let cmd = format!(
         "CLASSPATH={REMOTE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server {}",
@@ -230,7 +285,6 @@ async fn start_server_transport(
     );
     let mut shell = adb.shell_spawn(serial, &cmd).await?;
 
-    // Pipe server stdout/stderr to logs in the background.
     let shell_task = tokio::spawn(async move {
         while let Ok(Some(pkt)) = shell.read_packet().await {
             match pkt {
@@ -258,9 +312,7 @@ async fn start_server_transport(
         }
     });
 
-    // Connect video socket with retry: the server takes ~150-400 ms to bind its LocalServerSocket.
-    // On tunnel_forward=true, adb accepts TCP immediately and closes if the Android socket isn't ready;
-    // the 1-byte dummy handshake proves the Android server actually accepted us!
+    // Connect video socket with retry + 1-byte dummy handshake.
     let addr = format!("127.0.0.1:{local_port}");
     let mut video_stream = None;
     for attempt in 0..40 {
@@ -285,9 +337,7 @@ async fn start_server_transport(
     }
     let mut video_stream = video_stream.ok_or_else(|| anyhow!("Failed to connect video socket"))?;
 
-    // Connect audio socket (if requested) and control socket in exact server accept() order
-    // BEFORE reading any metadata: DesktopConnection.open() blocks in accept() for all enabled
-    // sockets before Server starts writing device/codec metadata!
+    // Connect ALL sockets before reading headers (DesktopConnection blocks in accept()).
     let raw_audio_stream = if with_audio {
         let s = TcpStream::connect(&addr)
             .await
@@ -303,7 +353,6 @@ async fn start_server_transport(
         .context("connect control socket")?;
     let _ = control_stream.set_nodelay(true);
 
-    // Now that all sockets are accepted, read 64-byte device name + 4-byte video codec id.
     let mut name_buf = [0u8; DEVICE_NAME_FIELD_LEN];
     video_stream
         .read_exact(&mut name_buf)
@@ -323,19 +372,16 @@ async fn start_server_transport(
         bail!("Server aborted video stream ({video_codec:?})");
     }
 
-    // Read audio codec id (written by the server's audio thread after DesktopConnection.open()).
     let audio_stream = if let Some(mut s) = raw_audio_stream {
         let mut codec_buf = [0u8; 4];
         match tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut codec_buf)).await {
             Ok(Ok(_)) => match CodecId::from_be_bytes(codec_buf)? {
                 CodecId::Disabled => {
-                    warn!(
-                        "Device disabled audio stream (capture unavailable); continuing video-only"
-                    );
+                    warn!("Device disabled audio stream; continuing video-only");
                     None
                 }
                 CodecId::ConfigError => {
-                    warn!("Device reported audio config error; continuing video-only");
+                    warn!("Device audio config error; continuing video-only");
                     None
                 }
                 c => Some((c, s)),
@@ -349,7 +395,6 @@ async fn start_server_transport(
         None
     };
 
-    // Read initial 12-byte session header to get actual negotiated video dimensions.
     let mut hdr_buf = [0u8; 12];
     video_stream
         .read_exact(&mut hdr_buf)
@@ -396,25 +441,74 @@ enum RenderMsg {
     Stop,
 }
 
-/// Interactive single-app virtual-display session with native Win32 window and auto-reconnect.
+/// Convenience CLI wrapper creating a dedicated `SessionHost` for a single window.
 pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Result<()> {
-    let d3d = D3DContext::new().context("init shared D3D11 context")?;
-    let win_mgr = WindowManager::spawn().context("start Win32 window thread")?;
+    let host = SessionHost::new()?;
+    let res = run_window_session(adb, host.clone(), opts).await;
+    host.shutdown();
+    res
+}
 
+/// Run one native Android app (or phone-screen) window inside a shared `SessionHost`.
+/// Safe to run concurrently for multiple simultaneous windows.
+pub async fn run_window_session(
+    adb: &AdbClient,
+    host: Arc<SessionHost>,
+    opts: LaunchOptions,
+) -> Result<()> {
+    let session_key = opts.session_key();
+    let owns_audio = opts.audio
+        && host
+            .audio_claimed
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+
+    let result = run_window_session_inner(adb, &host, &opts, &session_key, owns_audio).await;
+
+    host.active.lock().remove(&session_key);
+    if owns_audio {
+        host.audio_claimed.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+async fn run_window_session_inner(
+    adb: &AdbClient,
+    host: &Arc<SessionHost>,
+    opts: &LaunchOptions,
+    session_key: &str,
+    owns_audio: bool,
+) -> Result<()> {
     let mut dev = resolve_device(adb, opts.serial.as_deref()).await?;
-    let mut transport = start_server_transport(adb, &dev.serial, &opts, opts.audio).await?;
+    let mut transport = start_server_transport(adb, &dev.serial, opts, owns_audio).await?;
 
-    // Create the Win32 window once; it persists across automatic reconnects.
-    let base_title = format!("{} — {} (UnstableVS)", opts.package, transport.device_name);
-    let win = Arc::new(win_mgr.create_window(WindowConfig {
+    let friendly = opts
+        .display_name
+        .clone()
+        .or_else(|| opts.package.clone())
+        .unwrap_or_else(|| "Phone Screen".to_string());
+    let base_title = format!("{friendly} — {} (UnstableVS)", transport.device_name);
+
+    let relaunch_command = opts.package.as_ref().and_then(|pkg| {
+        std::env::current_exe()
+            .ok()
+            .map(|exe| format!("\"{}\" launch {pkg}", exe.display()))
+    });
+
+    let win = Arc::new(host.win_mgr.create_window(WindowConfig {
         title: base_title.clone(),
-        aumid: format!("UnstableVS.App.{}", opts.package),
+        aumid: format!("UnstableVS.App.{session_key}"),
+        relaunch_command,
+        relaunch_display_name: Some(friendly.clone()),
+        icon_path: opts.icon_path.clone(),
         video_width: transport.initial_width,
         video_height: transport.initial_height,
-        flex_display: opts.flex_display,
+        flex_display: opts.package.is_some() && opts.flex_display,
     })?);
+    host.active
+        .lock()
+        .insert(session_key.to_string(), win.clone());
 
-    // Bridge Win32 events (crossbeam) into a tokio channel shared across reconnects.
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<WindowEvent>();
     let closed_flag = Arc::new(AtomicBool::new(false));
     {
@@ -434,14 +528,13 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
             .ok();
     }
 
-    // Spawn the dedicated renderer thread owning the DXGI swapchain for this HWND.
     let (render_tx, render_rx) = bounded::<RenderMsg>(4);
     let render_win = win.clone();
     let hud_enabled = opts.debug_hud;
     let hud_base_title = base_title.clone();
     let init_size = win.initial_client_size;
     let hwnd = win.hwnd;
-    let d3d_render = d3d.clone();
+    let d3d_render = host.d3d.clone();
     let render_thread = std::thread::Builder::new()
         .name("uvs-render".into())
         .spawn(move || {
@@ -462,24 +555,23 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
         let local_port = transport.local_port;
         let shell_task = transport.shell_task;
 
-        // Send initial StartApp (and optional turn-screen-off) over control socket.
         let (mut ctrl_read, mut ctrl_write) = transport.control_stream.into_split();
-        let start_bytes = ControlMsg::StartApp(opts.package.clone()).to_bytes();
-        ctrl_write.write_all(&start_bytes).await?;
+        if let Some(pkg) = &opts.package {
+            let start_bytes = ControlMsg::StartApp(pkg.clone()).to_bytes();
+            ctrl_write.write_all(&start_bytes).await?;
+        }
         if opts.turn_screen_off {
             let off = ControlMsg::SetDisplayPower { on: false }.to_bytes();
             ctrl_write.write_all(&off).await?;
         }
         ctrl_write.flush().await?;
 
-        // Audio pump task (if audio active).
         let audio_task = transport.audio_stream.map(|(acodec, astream)| {
             tokio::spawn(async move {
                 run_audio_pump(acodec, astream).await;
             })
         });
 
-        // Device-message reader task (logs clipboard / ack messages in M1).
         let dev_msg_task = tokio::spawn(async move {
             let mut buf = Vec::with_capacity(4096);
             let mut tmp = [0u8; 4096];
@@ -507,17 +599,14 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
             }
         });
 
-        // Video read + decode loop in a dedicated blocking task.
         let vcodec = transport.video_codec;
-        let d3d_dec = d3d.clone();
+        let d3d_dec = host.d3d.clone();
         let rtx = render_tx.clone();
         let vwin = win.clone();
-        let video_task = tokio::spawn(async move {
+        let mut video_task = tokio::spawn(async move {
             run_video_pump(vcodec, d3d_dec, transport.video_stream, rtx, vwin).await
         });
 
-        // Forward Win32 input & resize events until either window closes or video stream drops.
-        let mut video_task = video_task;
         let user_closed = loop {
             tokio::select! {
                 res = &mut video_task => {
@@ -551,7 +640,6 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
             }
         };
 
-        // Clean up this transport attempt.
         dev_msg_task.abort();
         if let Some(t) = audio_task {
             t.abort();
@@ -563,14 +651,12 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
             break;
         }
 
-        // Auto-reconnect loop with backoff (1s -> 10s cap).
-        win.set_title(format!("{} — Reconnecting...", opts.package));
+        win.set_title(format!("{friendly} — Reconnecting..."));
         let mut delay = Duration::from_secs(1);
         let reconnected = loop {
             if closed_flag.load(Ordering::SeqCst) {
                 break None;
             }
-            // Drain any pending window close/resize while reconnecting.
             while let Ok(ev) = ui_rx.try_recv() {
                 match ev {
                     WindowEvent::Closed => {
@@ -588,7 +674,7 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
 
             if let Ok(new_dev) = resolve_device(adb, opts.serial.as_deref()).await
                 && let Ok(new_tr) =
-                    start_server_transport(adb, &new_dev.serial, &opts, opts.audio).await
+                    start_server_transport(adb, &new_dev.serial, opts, owns_audio).await
             {
                 break Some((new_dev, new_tr));
             }
@@ -611,7 +697,6 @@ pub async fn run_interactive_launch(adb: &AdbClient, opts: LaunchOptions) -> Res
     let _ = render_tx.send(RenderMsg::Stop);
     let _ = render_thread.join();
     win.close();
-    win_mgr.shutdown();
     Ok(())
 }
 
@@ -622,7 +707,6 @@ async fn run_video_pump(
     render_tx: Sender<RenderMsg>,
     win: Arc<WindowHandle>,
 ) -> Result<()> {
-    // Packet channel into a dedicated decoder OS thread so FFmpeg never blocks Tokio workers.
     let (pkt_tx, pkt_rx) = bounded::<(Vec<u8>, bool, Option<u64>, Instant)>(16);
     let dec_thread = std::thread::Builder::new()
         .name("uvs-decode".into())
@@ -777,16 +861,16 @@ async fn run_audio_pump(codec: CodecId, mut stream: TcpStream) {
     }
 }
 
-/// Headless device benchmark: decodes `target_frames` frames via D3D11VA + offscreen D3D11 render
-/// and reports p50/p95/p99 latency, FPS, HW/SW count, and bitrate.
+/// Headless device benchmark: decodes `target_frames` frames via D3D11VA + offscreen D3D11 render.
 pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usize) -> Result<()> {
     let dev = resolve_device(adb, opts.serial.as_deref()).await?;
     let mut transport = start_server_transport(adb, &dev.serial, &opts, false).await?;
 
-    // Start the requested app on the virtual display.
-    let start_bytes = ControlMsg::StartApp(opts.package.clone()).to_bytes();
-    transport.control_stream.write_all(&start_bytes).await?;
-    transport.control_stream.flush().await?;
+    if let Some(pkg) = &opts.package {
+        let start_bytes = ControlMsg::StartApp(pkg.clone()).to_bytes();
+        transport.control_stream.write_all(&start_bytes).await?;
+        transport.control_stream.flush().await?;
+    }
 
     let d3d = D3DContext::new()?;
     let adapter = d3d.adapter_name.clone();
@@ -799,8 +883,6 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
     let mut total_bytes = 0usize;
     let t_start = Instant::now();
     let mut hdr = [0u8; 12];
-
-    // Send occasional tiny pointer moves if the UI is completely static so MediaCodec keeps emitting frames.
     let mut idle_ticks = 0u32;
     let mut ctrl = transport.control_stream;
     let mut vstream = transport.video_stream;
@@ -846,7 +928,6 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
                     );
                     break;
                 }
-                // Gentle vertical scroll nudge to keep UI animating during benchmark.
                 let scroll = ControlMsg::InjectScroll {
                     position: uvs_proto::Position {
                         x: (transport.initial_width / 2) as i32,

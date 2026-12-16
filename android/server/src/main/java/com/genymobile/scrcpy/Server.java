@@ -264,6 +264,11 @@ public final class Server {
                 Ln.i("Processing Android apps... (this may take some time)");
                 Ln.print(LogUtils.buildAppListMessage());
             }
+            if (options.getListAppsWithIcons() != null) {
+                Workarounds.apply();
+                boolean withIcons = !"meta".equalsIgnoreCase(options.getListAppsWithIcons());
+                Device.printAppsWithIcons(withIcons);
+            }
             // Just print the requested data, do not mirror
             return;
         }

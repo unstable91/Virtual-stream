@@ -1,0 +1,559 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+
+export struct AppTile {
+    name: string,
+    package_name: string,
+    initial: string,
+    has_icon: bool,
+    icon: image,
+    pinned: bool,
+    active: bool,
+    is_system: bool,
+    badge_color: color,
+}
+
+export struct AppRow {
+    c0: AppTile,
+    has_c0: bool,
+    c1: AppTile,
+    has_c1: bool,
+    c2: AppTile,
+    has_c2: bool,
+    c3: AppTile,
+    has_c3: bool,
+}
+
+component FilterPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 28px;
+    min-width: 68px;
+    border-radius: 14px;
+    background: selected ? #2563EB : (ta.has-hover ? #282B36 : #1D1F27);
+    border-width: 1px;
+    border-color: selected ? #3B82F6 : #2D3140;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: selected ? #FFFFFF : #B8C0D0;
+        font-size: 12px;
+        font-weight: selected ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component HeaderBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    callback clicked();
+
+    height: 30px;
+    min-width: 72px;
+    border-radius: 8px;
+    background: accent
+        ? (ta.pressed ? #1D4ED8 : (ta.has-hover ? #3B82F6 : #2563EB))
+        : (ta.pressed ? #303444 : (ta.has-hover ? #282C3A : #1E202A));
+    border-width: 1px;
+    border-color: accent ? #60A5FA : #2E3242;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            color: #F3F4F6;
+            font-size: 12px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component AppCard inherits Rectangle {
+    in property <AppTile> item;
+    in property <bool> visible_item;
+    callback launch(string);
+    callback toggle_pin(string);
+
+    height: 106px;
+    border-radius: 12px;
+    opacity: visible_item ? 1.0 : 0.0;
+    background: !visible_item ? transparent
+        : (card_ta.pressed ? #2B3042 : (card_ta.has-hover ? #222634 : #181A22));
+    border-width: item.active ? 1.5px : 1px;
+    border-color: !visible_item ? transparent
+        : (item.active ? #3B82F6 : (card_ta.has-hover ? #353B4E : #222532));
+
+    card_ta := TouchArea {
+        enabled: visible_item;
+        mouse-cursor: pointer;
+        clicked => { root.launch(item.package_name); }
+    }
+
+    if visible_item: VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 8px;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 6px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: 12px;
+                clip: true;
+                background: item.has_icon ? transparent : item.badge_color;
+
+                if item.has_icon: Image {
+                    width: 48px;
+                    height: 48px;
+                    source: item.icon;
+                    image-fit: contain;
+                }
+
+                if !item.has_icon: Text {
+                    text: item.initial;
+                    color: #FFFFFF;
+                    font-size: 20px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: item.name;
+            color: #E5E7EB;
+            font-size: 11px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Active streaming indicator dot (top-left)
+    if visible_item && item.active: Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #22C55E;
+    }
+
+    // Pin star button (top-right)
+    if visible_item: Rectangle {
+        x: parent.width - 24px;
+        y: 5px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        opacity: (item.pinned || card_ta.has-hover || pin_ta.has-hover) ? 1.0 : 0.0;
+        background: pin_ta.has-hover ? #33384A : transparent;
+
+        pin_ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle_pin(item.package_name); }
+        }
+
+        Text {
+            text: item.pinned ? "★" : "☆";
+            color: item.pinned ? #FBBF24 : #9CA3AF;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component DockWindow inherits Window {
+    title: "UnstableVS — Android App Dock";
+    preferred-width: 472px;
+    preferred-height: 700px;
+    min-width: 420px;
+    min-height: 520px;
+    background: #111318;
+
+    in-out property <string> device_name: "Searching for phone...";
+    in-out property <string> device_detail: "Connect USB or Wireless debugging";
+    in-out property <bool> device_connected: false;
+    in-out property <bool> loading_apps: false;
+    in-out property <string> status_text: "Ready";
+    in-out property <int> active_windows: 0;
+
+    in-out property <string> search_query: "";
+    in-out property <int> filter_mode: 0; // 0 = All, 1 = Pinned, 2 = User Apps
+    in-out property <[AppRow]> app_rows: [];
+    in-out property <int> total_apps: 0;
+
+    // Inline Pairing Mode
+    in-out property <bool> show_pairing: false;
+    in-out property <image> qr_image;
+    in-out property <bool> has_qr: false;
+    in-out property <string> pairing_status: "Open Settings → Developer options → Wireless debugging → Pair device with QR code";
+    in-out property <string> manual_endpoint: "";
+    in-out property <string> manual_code: "";
+
+    callback search_changed(string);
+    callback filter_changed(int);
+    callback launch_app(string);
+    callback toggle_pin(string);
+    callback launch_phone_screen();
+    callback refresh_apps();
+    callback start_qr_pairing();
+    callback cancel_pairing();
+    callback manual_pair(string, string);
+    callback close_all_windows();
+    callback hide_to_tray();
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        // ── Top Header ───────────────────────────────────────────────
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        y: 6px;
+                        border-radius: 5px;
+                        background: device_connected ? #22C55E : #F59E0B;
+                    }
+
+                    Text {
+                        text: device_connected ? device_name : "UnstableVS";
+                        color: #F9FAFB;
+                        font-size: 17px;
+                        font-weight: 700;
+                    }
+                }
+                Text {
+                    text: device_detail;
+                    color: #9CA3AF;
+                    font-size: 11px;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+
+                HeaderBtn {
+                    label: "Phone";
+                    accent: device_connected;
+                    clicked => { root.launch_phone_screen(); }
+                }
+
+                HeaderBtn {
+                    label: show_pairing ? "Apps" : "Pair";
+                    clicked => {
+                        if show_pairing {
+                            root.cancel_pairing();
+                        } else {
+                            root.start_qr_pairing();
+                        }
+                    }
+                }
+
+                HeaderBtn {
+                    label: "↻";
+                    min-width: 34px;
+                    clicked => { root.refresh_apps(); }
+                }
+            }
+        }
+
+        // ── Pairing View ─────────────────────────────────────────────
+        if show_pairing: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: #171921;
+            border-width: 1px;
+            border-color: #272B3A;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                alignment: center;
+
+                Text {
+                    text: "Pair Android Phone (Wireless Debugging)";
+                    color: #F9FAFB;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: pairing_status;
+                    color: #9CA3AF;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 212px;
+                        height: 212px;
+                        border-radius: 12px;
+                        background: #FFFFFF;
+
+                        if has_qr: Image {
+                            x: 10px;
+                            y: 10px;
+                            width: 192px;
+                            height: 192px;
+                            source: qr_image;
+                            image-fit: contain;
+                            image-rendering: pixelated;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #272B3A;
+                }
+
+                Text {
+                    text: "Or pair manually with 6-digit code:";
+                    color: #9CA3AF;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        placeholder-text: "IP:PORT (e.g. 192.168.1.42:37123)";
+                        text <=> manual_endpoint;
+                        horizontal-stretch: 2;
+                    }
+                    LineEdit {
+                        placeholder-text: "6-digit code";
+                        text <=> manual_code;
+                        horizontal-stretch: 1;
+                    }
+                    HeaderBtn {
+                        label: "Pair";
+                        accent: true;
+                        clicked => { root.manual_pair(manual_endpoint, manual_code); }
+                    }
+                }
+
+                Text {
+                    text: "realme UI / ColorOS tip: Enable 'Disable permission monitoring' in Developer options so desktop clicks & typing work.";
+                    color: #FBBF24;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // ── Main App Launcher View ───────────────────────────────────
+        if !show_pairing: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            // Search box
+            LineEdit {
+                placeholder-text: "Search Android apps... (click any app to open its window)";
+                text <=> search_query;
+                edited(val) => { root.search_changed(val); }
+            }
+
+            // Filter pills
+            HorizontalLayout {
+                spacing: 8px;
+                FilterPill {
+                    label: "User Apps";
+                    selected: filter_mode == 2;
+                    clicked => { root.filter_changed(2); }
+                }
+                FilterPill {
+                    label: "Pinned";
+                    selected: filter_mode == 1;
+                    clicked => { root.filter_changed(1); }
+                }
+                FilterPill {
+                    label: "All (" + total_apps + ")";
+                    selected: filter_mode == 0;
+                    clicked => { root.filter_changed(0); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if loading_apps: Text {
+                    text: "Syncing icons...";
+                    color: #60A5FA;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Empty / disconnected state
+            if !device_connected && total_apps == 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 14px;
+                background: #171921;
+                border-width: 1px;
+                border-color: #272B3A;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 12px;
+                    alignment: center;
+
+                    Text {
+                        text: "No Android phone connected yet";
+                        color: #F3F4F6;
+                        font-size: 15px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Plug in via USB with USB Debugging enabled, or click Pair to connect over Wi-Fi.";
+                        color: #9CA3AF;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        HeaderBtn {
+                            label: "Pair Wireless Phone";
+                            accent: true;
+                            min-width: 150px;
+                            clicked => { root.start_qr_pairing(); }
+                        }
+                    }
+                }
+            }
+
+            // Scrollable 4-column App Icon Grid
+            if device_connected || total_apps > 0: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 8px;
+
+                    for row in app_rows: HorizontalLayout {
+                        spacing: 8px;
+                        AppCard {
+                            horizontal-stretch: 1;
+                            item: row.c0;
+                            visible_item: row.has_c0;
+                            launch(pkg) => { root.launch_app(pkg); }
+                            toggle_pin(pkg) => { root.toggle_pin(pkg); }
+                        }
+                        AppCard {
+                            horizontal-stretch: 1;
+                            item: row.c1;
+                            visible_item: row.has_c1;
+                            launch(pkg) => { root.launch_app(pkg); }
+                            toggle_pin(pkg) => { root.toggle_pin(pkg); }
+                        }
+                        AppCard {
+                            horizontal-stretch: 1;
+                            item: row.c2;
+                            visible_item: row.has_c2;
+                            launch(pkg) => { root.launch_app(pkg); }
+                            toggle_pin(pkg) => { root.toggle_pin(pkg); }
+                        }
+                        AppCard {
+                            horizontal-stretch: 1;
+                            item: row.c3;
+                            visible_item: row.has_c3;
+                            launch(pkg) => { root.launch_app(pkg); }
+                            toggle_pin(pkg) => { root.toggle_pin(pkg); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Bottom Status Bar ────────────────────────────────────────
+        Rectangle {
+            height: 32px;
+            border-radius: 8px;
+            background: #171921;
+            border-width: 1px;
+            border-color: #242836;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                alignment: space-between;
+
+                Text {
+                    text: active_windows > 0
+                        ? (active_windows + " window(s) streaming • " + status_text)
+                        : status_text;
+                    color: #9CA3AF;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    if active_windows > 0: TouchArea {
+                        width: 64px;
+                        mouse-cursor: pointer;
+                        clicked => { root.close_all_windows(); }
+                        Text {
+                            text: "Close All";
+                            color: #F87171;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        width: 58px;
+                        mouse-cursor: pointer;
+                        clicked => { root.hide_to_tray(); }
+                        Text {
+                            text: "To Tray";
+                            color: #60A5FA;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
