@@ -31,6 +31,12 @@ pub fn qr_to_slint_image(payload: &str) -> Option<Image> {
     Some(Image::from_rgba8(buf))
 }
 
+/// Convert raw RGBA8 pixel bytes into a `slint::Image`.
+pub fn rgba_to_slint_image(rgba: &[u8], width: u32, height: u32) -> Image {
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, width, height);
+    Image::from_rgba8(buf)
+}
+
 /// Load a cached PNG icon into a `slint::Image`.
 pub fn png_path_to_slint_image(path: &Path) -> Option<Image> {
     let img = image::open(path).ok()?.to_rgba8();
@@ -75,8 +81,19 @@ pub struct SystemTray {
 }
 
 impl SystemTray {
+    /// Create the Windows 11 system tray icon & context menu using a custom RGBA logo.
+    pub fn new_with_icon(rgba: Vec<u8>, size: u32) -> Result<Self, String> {
+        let icon = Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())?;
+        Self::build_with_icon(icon)
+    }
+
     /// Create the Windows 11 system tray icon & context menu.
     pub fn new() -> Result<Self, String> {
+        let icon = build_tray_icon_rgba()?;
+        Self::build_with_icon(icon)
+    }
+
+    fn build_with_icon(icon: Icon) -> Result<Self, String> {
         let menu = Menu::new();
         let open_item = MenuItem::new("Open App Dock", true, None);
         let phone_item = MenuItem::new("Open Phone Screen", true, None);
@@ -94,10 +111,9 @@ impl SystemTray {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&quit_item);
 
-        let icon = build_tray_icon_rgba()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("UnstableVS — Android App Dock")
+            .with_tooltip("UnstableVS — Android Continuity")
             .with_icon(icon)
             .build()
             .map_err(|e| e.to_string())?;

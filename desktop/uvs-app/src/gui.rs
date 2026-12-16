@@ -23,7 +23,7 @@ use uvs_proto::ControlMsg;
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg};
 use uvs_ui::{
     AppRow, AppTile, DockWindow, NotificationItem, SystemTray, TrayAction, badge_color_for_package,
-    png_path_to_slint_image, qr_to_slint_image,
+    png_path_to_slint_image, qr_to_slint_image, rgba_to_slint_image,
 };
 
 use crate::config::AppConfig;
@@ -204,7 +204,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     host.set_settings_callback(settings_tx);
     host.set_notifications_callback(notif_tx);
 
-    let tray = match SystemTray::new() {
+    let tray_rgba = uvs_win::brand::render_logo_rgba(32);
+    let tray = match SystemTray::new_with_icon(tray_rgba, 32) {
         Ok(t) => Some(t),
         Err(e) => {
             warn!(error = %e, "System tray icon unavailable");
@@ -213,6 +214,9 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     };
 
     let dock = DockWindow::new()?;
+    let logo_64 = uvs_win::brand::render_logo_rgba(64);
+    dock.set_brand_logo(rgba_to_slint_image(&logo_64, 64, 64));
+    dock.set_has_brand_logo(true);
     let state = Rc::new(RefCell::new(GuiState::load()));
     let (ui_tx, ui_rx) = unbounded::<UiUpdate>();
 
@@ -231,6 +235,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
         dock.set_bitrate_mbps((st.config.default_bitrate / 1_000_000).clamp(4, 12) as i32);
         dock.set_max_fps(if st.config.max_fps <= 30 { 30 } else { 60 });
+        dock.set_smooth_video(st.config.smooth_video);
         dock.set_virtual_display_mode(st.config.virtual_display_mode);
         dock.set_audio_enabled(st.config.audio_enabled);
         dock.set_keep_phone_on_top(st.config.always_on_top);
@@ -340,6 +345,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     video_encoder: None,
                     virtual_display: st.config.virtual_display_mode,
                     audio: st.config.audio_enabled,
+                    smooth_video: st.config.smooth_video,
                     flex_display: false,
                     always_on_top: st.config.always_on_top,
                     turn_screen_off: st.config.turn_screen_off,
@@ -564,6 +570,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                 };
                 st.config.default_bitrate = (d.get_bitrate_mbps().clamp(4, 12) as u32) * 1_000_000;
                 st.config.max_fps = if d.get_max_fps() <= 30 { 30 } else { 60 };
+                st.config.smooth_video = d.get_smooth_video();
                 st.config.virtual_display_mode = d.get_virtual_display_mode();
                 st.config.audio_enabled = d.get_audio_enabled();
                 st.config.always_on_top = d.get_keep_phone_on_top();

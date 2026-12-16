@@ -62,6 +62,7 @@ pub struct LaunchOptions {
     /// - `false`: mirrors the physical display 0 directly.
     pub virtual_display: bool,
     pub audio: bool,
+    pub smooth_video: bool,
     pub flex_display: bool,
     pub always_on_top: bool,
     pub turn_screen_off: bool,
@@ -580,6 +581,7 @@ async fn start_server_transport_inner(
 enum RenderMsg {
     Frame {
         frame: DecodedFrame,
+        pts_us: Option<u64>,
         received_at: Instant,
         decode_us: u64,
         bytes: usize,
@@ -688,9 +690,10 @@ async fn run_window_session_inner(
             .ok();
     }
 
-    let (render_tx, render_rx) = bounded::<RenderMsg>(8);
+    let (render_tx, render_rx) = bounded::<RenderMsg>(12);
     let render_win = win.clone();
     let hud_enabled = opts.debug_hud;
+    let smooth_video = opts.smooth_video;
     let hud_base_title = base_title.clone();
     let init_size = win.initial_client_size;
     let canvas_size = win.canvas_size.clone();
@@ -708,6 +711,7 @@ async fn run_window_session_inner(
                 render_rx,
                 render_win,
                 hud_enabled,
+                smooth_video,
                 hud_base_title,
             );
         })?;
@@ -897,6 +901,7 @@ async fn run_video_pump(
                 for frame in frames {
                     let _ = render_tx.send(RenderMsg::Frame {
                         frame,
+                        pts_us: pts,
                         received_at: recv_at,
                         decode_us,
                         bytes: len,
@@ -946,6 +951,7 @@ fn run_render_loop(
     rx: Receiver<RenderMsg>,
     win: Arc<WindowHandle>,
     hud_enabled: bool,
+    smooth_video: bool,
     base_title: String,
 ) {
     let mut renderer = match VideoRenderer::for_hwnd(d3d, hwnd, init_w, init_h) {
@@ -960,9 +966,12 @@ fn run_render_loop(
     let mut cur_w = init_w;
     let mut cur_h = init_h;
     let mut last_present = Instant::now() - Duration::from_millis(20);
+    let mut last_pts_us: Option<u64> = None;
+    let mut sync_anchor: Option<(Instant, u64)> = None;
     let mut last_hud = Instant::now();
     let mut frames_in_window = 0u64;
     let mut bytes_in_window = 0usize;
+    let mut recent_deltas_ms: Vec<f64> = Vec::with_capacity(120);
 
     let sync_size = |renderer: &mut VideoRenderer, cur_w: &mut u32, cur_h: &mut u32| {
         let (lw, lh) = unpack_size(canvas_size.load(Ordering::SeqCst));
@@ -984,14 +993,17 @@ fn run_render_loop(
             }
             RenderMsg::Frame {
                 mut frame,
+                mut pts_us,
                 mut received_at,
                 mut decode_us,
                 mut bytes,
             } => {
-                // Keep normal 3-4 frame 5 GHz Wi-Fi A-MPDU bursts intact so every unique frame
-                // reaches the monitor; only shed oldest frames if backlog exceeds 4 frames (~66 ms).
+                // Smooth Video mode preserves bursts up to 6 frames (~100 ms) so 24/30/60 FPS
+                // videos never drop frames across 5 GHz Wi-Fi A-MPDU bursts. Low Latency mode
+                // sheds anything above 2 frames immediately.
+                let max_queue = if smooth_video { 6 } else { 2 };
                 let mut stop_after = false;
-                while rx.len() > 4 {
+                while rx.len() > max_queue {
                     match rx.try_recv() {
                         Ok(RenderMsg::Stop) => {
                             stop_after = true;
@@ -1000,12 +1012,14 @@ fn run_render_loop(
                         Ok(RenderMsg::Resize) => {}
                         Ok(RenderMsg::Frame {
                             frame: nf,
+                            pts_us: npts,
                             received_at: nt,
                             decode_us: nd,
                             bytes: nb,
                         }) => {
                             bytes += nb;
                             frame = nf;
+                            pts_us = npts;
                             received_at = nt;
                             decode_us = nd;
                         }
@@ -1016,21 +1030,57 @@ fn run_render_loop(
                     break;
                 }
 
-                // Adaptive burst pacer:
-                // - Single live frame (rx empty): present immediately (0 ms added input latency).
-                // - Queued Wi-Fi burst (rx non-empty): pace consecutive frames evenly across
-                //   monitor refreshes (~14.5 ms, tightening to ~12 ms when 3+ frames queued) so
-                //   3-4 burst frames render as silky 60 FPS instead of overwriting each other.
-                let queued = rx.len();
-                if queued > 0 {
-                    let pace = if queued >= 3 {
-                        Duration::from_micros(12_000)
-                    } else {
-                        Duration::from_micros(14_500)
-                    };
-                    if let Some(rem) = pace.checked_sub(last_present.elapsed()) {
-                        pacer.sleep(rem);
+                // PTS-Accurate Smooth Video Pacing:
+                // Locks each frame onto its exact Android encoder PTS cadence (24/25/30/60 FPS)
+                // using a self-adjusting ~45-55 ms wireless jitter cushion, while presenting
+                // fresh frames after idle (clicks, typing, taps) with 0 ms wait.
+                if smooth_video {
+                    let now = Instant::now();
+                    if let Some(pts) = pts_us {
+                        let pts_jump_us = last_pts_us.map(|prev| pts.saturating_sub(prev));
+                        let is_fresh_burst = match pts_jump_us {
+                            None => true,
+                            Some(d) => d == 0 || d > 180_000,
+                        };
+                        if is_fresh_burst {
+                            sync_anchor = Some((now, pts));
+                        } else if let Some((ref mut anchor_wall, anchor_pts)) = sync_anchor {
+                            if pts >= anchor_pts {
+                                let ideal = *anchor_wall + Duration::from_micros(pts - anchor_pts);
+                                if now > ideal + Duration::from_millis(4) {
+                                    // Frame arrived late after a Wi-Fi radio burst: absorb up to
+                                    // 55 ms into the jitter cushion so subsequent burst frames
+                                    // render at exact native 24/30/60 FPS intervals.
+                                    let late = (now - ideal).min(Duration::from_millis(55));
+                                    *anchor_wall += late;
+                                } else if ideal > now {
+                                    let mut wait = (ideal - now).min(Duration::from_millis(55));
+                                    if rx.len() >= 4 {
+                                        let trim = Duration::from_millis(2).min(wait);
+                                        wait -= trim;
+                                        *anchor_wall =
+                                            anchor_wall.checked_sub(trim).unwrap_or(*anchor_wall);
+                                    }
+                                    if !wait.is_zero() {
+                                        pacer.sleep(wait);
+                                    }
+                                }
+                            } else {
+                                sync_anchor = Some((now, pts));
+                            }
+                        } else {
+                            sync_anchor = Some((now, pts));
+                        }
+                        last_pts_us = Some(pts);
+                    } else if !rx.is_empty() {
+                        let pace = Duration::from_micros(15_000);
+                        if let Some(rem) = pace.checked_sub(last_present.elapsed()) {
+                            pacer.sleep(rem);
+                        }
                     }
+                } else {
+                    sync_anchor = None;
+                    last_pts_us = pts_us;
                 }
 
                 sync_size(&mut renderer, &mut cur_w, &mut cur_h);
@@ -1042,17 +1092,29 @@ fn run_render_loop(
                     warn!(error = %e, "Render error");
                     continue;
                 }
-                last_present = Instant::now();
+                let present_now = Instant::now();
+                let dt_ms = present_now.duration_since(last_present).as_secs_f64() * 1000.0;
+                if dt_ms < 200.0 {
+                    recent_deltas_ms.push(dt_ms);
+                }
+                last_present = present_now;
                 frames_in_window += 1;
                 bytes_in_window += bytes;
                 if hud_enabled && last_hud.elapsed() >= Duration::from_millis(500) {
                     let secs = last_hud.elapsed().as_secs_f64().max(0.001);
                     let fps = frames_in_window as f64 / secs;
+                    let low_1pct = if recent_deltas_ms.len() >= 5 {
+                        recent_deltas_ms.sort_by(|a, b| a.total_cmp(b));
+                        let idx = (((recent_deltas_ms.len() - 1) as f64) * 0.99).round() as usize;
+                        1000.0 / recent_deltas_ms[idx].max(1.0)
+                    } else {
+                        fps
+                    };
                     let kbps = (bytes_in_window as f64 * 8.0) / (secs * 1000.0);
                     let st = renderer.stats();
                     let total_ms = received_at.elapsed().as_secs_f64() * 1000.0;
                     win.set_title(format!(
-                        "{base_title} | {hw_tag} {}x{} | {fps:.1} fps | dec {:.2}ms / tot {:.2}ms | {kbps:.0} kbps",
+                        "{base_title} | {hw_tag} {}x{} | {fps:.0} fps (1% {low_1pct:.0}) | dec {:.1}ms / tot {:.0}ms | {kbps:.0} kbps",
                         st.video_width,
                         st.video_height,
                         decode_us as f64 / 1000.0,
@@ -1060,6 +1122,7 @@ fn run_render_loop(
                     ));
                     frames_in_window = 0;
                     bytes_in_window = 0;
+                    recent_deltas_ms.clear();
                     last_hud = Instant::now();
                 }
             }
@@ -1304,6 +1367,55 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
         latencies_us[idx] as f64 / 1000.0
     };
 
+    // Simulate the Smooth Video PTS pacer over the recorded (arrival, pts) trace to measure
+    // real paced 1% low FPS on this wireless link.
+    let mut paced_deltas_ms: Vec<f64> = Vec::new();
+    if arrival_times.len() == pts_list_us.len() && arrival_times.len() > skip + 5 {
+        let mut anchor_pts = pts_list_us[skip];
+        let mut prev_pts = anchor_pts;
+        let mut prev_present_ms = arrival_times[skip]
+            .duration_since(arrival_times[0])
+            .as_secs_f64()
+            * 1000.0;
+        let mut anchor_wall_ms = prev_present_ms;
+        for (&arr, &pts) in arrival_times[skip + 1..]
+            .iter()
+            .zip(pts_list_us[skip + 1..].iter())
+        {
+            let arr_ms = arr.duration_since(arrival_times[0]).as_secs_f64() * 1000.0;
+            let pts_jump = pts.saturating_sub(prev_pts);
+            let present_ms = if pts_jump == 0 || pts_jump > 180_000 || pts < anchor_pts {
+                anchor_wall_ms = arr_ms;
+                anchor_pts = pts;
+                arr_ms
+            } else {
+                let ideal = anchor_wall_ms + (pts - anchor_pts) as f64 / 1000.0;
+                if arr_ms > ideal + 4.0 {
+                    anchor_wall_ms += (arr_ms - ideal).min(55.0);
+                    arr_ms
+                } else if ideal > arr_ms {
+                    arr_ms + (ideal - arr_ms).min(55.0)
+                } else {
+                    arr_ms
+                }
+            };
+            let present_ms = present_ms.max(prev_present_ms + 0.5);
+            paced_deltas_ms.push(present_ms - prev_present_ms);
+            prev_present_ms = present_ms;
+            prev_pts = pts;
+        }
+        paced_deltas_ms.sort_by(|a, b| a.total_cmp(b));
+    }
+
+    let raw_1pct = {
+        let p99 = spct(&steady_arr, 0.99);
+        if p99 > 0.1 { 1000.0 / p99 } else { 0.0 }
+    };
+    let paced_1pct = {
+        let p99 = spct(&paced_deltas_ms, 0.99);
+        if p99 > 0.1 { 1000.0 / p99 } else { 0.0 }
+    };
+
     let n = latencies_us.len();
     println!("=== UnstableVS Benchmark Report ===");
     println!(
@@ -1323,10 +1435,18 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
         pts_steady_fps
     );
     println!(
-        "Arrival delta  : p50 = {:.1} ms | p95 = {:.1} ms | max = {:.1} ms (steady)",
+        "Arrival delta  : p50 = {:.1} ms | p95 = {:.1} ms | p99 = {:.1} ms (raw 1% low = {:.1} fps)",
         spct(&steady_arr, 0.50),
         spct(&steady_arr, 0.95),
-        spct(&steady_arr, 1.0)
+        spct(&steady_arr, 0.99),
+        raw_1pct
+    );
+    println!(
+        "PTS-Paced out  : p50 = {:.1} ms | p95 = {:.1} ms | p99 = {:.1} ms (1% low = {:.1} fps)",
+        spct(&paced_deltas_ms, 0.50),
+        spct(&paced_deltas_ms, 0.95),
+        spct(&paced_deltas_ms, 0.99),
+        paced_1pct
     );
     println!(
         "Encoder PTS dt : p50 = {:.1} ms | p95 = {:.1} ms | max = {:.1} ms (steady)",

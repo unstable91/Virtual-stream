@@ -1,6 +1,7 @@
 //! Native Win32 app-window thread, per-monitor DPI v2, AppUserModelID,
 //! and Win32 -> Android input translation.
 
+pub mod brand;
 pub mod input;
 pub mod window;
 

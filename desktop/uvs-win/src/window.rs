@@ -45,25 +45,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
-    IDC_HAND, IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW,
-    LoadImageW, MSG, MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage,
-    PostThreadMessageW, RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
-    SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    DestroyIcon, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE,
+    LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow, NCCALCSIZE_PARAMS, PostMessageW,
+    PostQuitMessage, PostThreadMessageW, RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER,
+    SM_CXSIZEFRAME, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::WinError;
+use crate::brand::{blit_logo_bgra, create_brand_hicon, render_logo_bgra_on};
 use crate::input::{
     AKEYCODE_APP_SWITCH, AKEYCODE_HOME, AndroidMeta, compute_initial_window_size,
     is_direct_injectable_char, map_client_to_video, vk_to_android_keycode,
@@ -73,8 +74,8 @@ const WM_UVS_WAKE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const RESIZE_TIMER_ID: usize = 1;
 const RESIZE_DEBOUNCE_MS: u32 = 180;
-/// Ultra-thin top control bezel (just tiny min/max/close + subtle title).
-const TOP_BAR_DIP: i32 = 22;
+/// Sleek borderless top bezel (crisp UnstableVS logo + subtle status + tiny min/max/close).
+const TOP_BAR_DIP: i32 = 26;
 /// Compact bottom navigation bar.
 const NAV_BAR_DIP: i32 = 32;
 
@@ -241,6 +242,10 @@ struct PerWindowState {
     nav_font: HFONT,
     top_btn_font: HFONT,
     title_font: HFONT,
+    brand_font: HFONT,
+    logo_px: i32,
+    logo_bgra: Vec<u8>,
+    owned_icons: [Option<HICON>; 2],
 }
 
 impl PerWindowState {
@@ -910,13 +915,13 @@ unsafe fn create_native_window(
         WinError::Win32(e.to_string())
     })?;
 
-    let make_font = |dip: i32, face: PCWSTR| unsafe {
+    let make_font = |dip: i32, weight: i32, face: PCWSTR| unsafe {
         CreateFontW(
             -((dip * dpi) / 96),
             0,
             0,
             0,
-            400,
+            weight,
             0,
             0,
             0,
@@ -928,9 +933,20 @@ unsafe fn create_native_window(
             face,
         )
     };
-    let nav_font = make_font(12, w!("Segoe UI Symbol"));
-    let top_btn_font = make_font(10, w!("Segoe UI Symbol"));
-    let title_font = make_font(10, w!("Segoe UI"));
+    let nav_font = make_font(12, 400, w!("Segoe UI Symbol"));
+    let top_btn_font = make_font(10, 400, w!("Segoe UI Symbol"));
+    let title_font = make_font(10, 400, w!("Segoe UI"));
+    let brand_font = make_font(11, 700, w!("Segoe UI"));
+
+    let logo_px = ((16 * dpi) / 96).max(14);
+    // Pre-composite logo cleanly onto top bar background (#0E0F13)
+    let logo_bgra = render_logo_bgra_on(logo_px as u32, 0x0E, 0x0F, 0x13);
+
+    let owned_icons = if cfg.icon_path.is_none() {
+        unsafe { [create_brand_hicon(32), create_brand_hicon(16)] }
+    } else {
+        [None, None]
+    };
 
     let state = Box::new(PerWindowState {
         id,
@@ -962,6 +978,10 @@ unsafe fn create_native_window(
         nav_font,
         top_btn_font,
         title_font,
+        brand_font,
+        logo_px,
+        logo_bgra,
+        owned_icons,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -971,6 +991,24 @@ unsafe fn create_native_window(
 
         if let Some(ico) = &cfg.icon_path {
             set_window_icon(parent_hwnd, ico);
+        } else {
+            let st_ref = &*state_ptr;
+            if let Some(big) = st_ref.owned_icons[0] {
+                SendMessageW(
+                    parent_hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(big.0 as isize)),
+                );
+            }
+            if let Some(small) = st_ref.owned_icons[1] {
+                SendMessageW(
+                    parent_hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(small.0 as isize)),
+                );
+            }
         }
         if let Err(e) = set_window_shell_props(parent_hwnd, cfg) {
             debug!(error = %e, aumid = %cfg.aumid, "Could not set window AppUserModel properties");
@@ -1067,29 +1105,70 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
     unsafe {
         SetBkMode(hdc, TRANSPARENT);
 
-        // ── Razor-thin Top Control Strip ──────────────────────────────
+        // ── Sleek Top Brand Strip ────────────────────────────────────
         let top_bar = st.top_bar_rect();
         let top_bg = CreateSolidBrush(COLORREF(0x0013_0F0E));
         let _ = FillRect(hdc, &top_bar, top_bg);
         let _ = DeleteObject(top_bg.into());
 
+        // Crisp 1px subtle separator under top strip
+        let top_sep = CreatePen(PS_SOLID, 1, COLORREF(0x0026_1F1B));
+        let old_top_pen = SelectObject(hdc, top_sep.into());
+        let _ = MoveToEx(hdc, top_bar.left, (top_bar.bottom - 1).max(0), None);
+        let _ = LineTo(hdc, top_bar.right, (top_bar.bottom - 1).max(0));
+        SelectObject(hdc, old_top_pen);
+        let _ = DeleteObject(top_sep.into());
+
         let top_rects = st.top_button_rects();
-        // Subtle muted title on the left of the drag strip
-        let mut title_rc = RECT {
-            left: st.scale(10),
-            top: 0,
-            right: (top_rects[0].left - st.scale(6)).max(st.scale(10)),
-            bottom: st.top_h,
-        };
-        let old_font = SelectObject(hdc, st.title_font.into());
-        SetTextColor(hdc, COLORREF(0x008A_8480));
-        let mut title_w: Vec<u16> = st.title.encode_utf16().collect();
-        let _ = DrawTextW(
-            hdc,
-            &mut title_w,
-            &mut title_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
+
+        // Anti-aliased UnstableVS logo badge on the left
+        let logo_x = st.scale(7);
+        let logo_y = ((st.top_h - st.logo_px) / 2).max(1);
+        blit_logo_bgra(hdc, logo_x, logo_y, st.logo_px, &st.logo_bgra);
+
+        // Crisp "UnstableVS" brand wordmark right next to the logo
+        let brand_left = logo_x + st.logo_px + st.scale(6);
+        let brand_w = st.scale(64);
+        let max_text_right = (top_rects[0].left - st.scale(6)).max(brand_left);
+        let old_font = SelectObject(hdc, st.brand_font.into());
+        if brand_left + st.scale(24) < max_text_right {
+            let mut brand_rc = RECT {
+                left: brand_left,
+                top: 0,
+                right: (brand_left + brand_w).min(max_text_right),
+                bottom: st.top_h - 1,
+            };
+            SetTextColor(hdc, COLORREF(0x00FF_F4EA));
+            let mut brand_wstr: Vec<u16> = "UnstableVS".encode_utf16().collect();
+            let _ = DrawTextW(
+                hdc,
+                &mut brand_wstr,
+                &mut brand_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+
+        // Subtle muted status / live FPS HUD text after the brand wordmark
+        let detail_left = brand_left + brand_w + st.scale(4);
+        if detail_left + st.scale(20) < max_text_right {
+            let clean_title = st.title.replace(" (UnstableVS)", "");
+            let display_detail = format!("·  {clean_title}");
+            let mut title_rc = RECT {
+                left: detail_left,
+                top: 0,
+                right: max_text_right,
+                bottom: st.top_h - 1,
+            };
+            SelectObject(hdc, st.title_font.into());
+            SetTextColor(hdc, COLORREF(0x009B_9088));
+            let mut title_w: Vec<u16> = display_detail.encode_utf16().collect();
+            let _ = DrawTextW(
+                hdc,
+                &mut title_w,
+                &mut title_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
 
         // Tiny Minimize / Maximize / Close buttons
         let zoomed = IsZoomed(hwnd).as_bool();
@@ -1407,10 +1486,13 @@ unsafe extern "system" fn parent_wnd_proc(
             unsafe {
                 SetWindowLongPtrW(st.video_hwnd, GWLP_USERDATA, 0);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                for f in [st.nav_font, st.top_btn_font, st.title_font] {
+                for f in [st.nav_font, st.top_btn_font, st.title_font, st.brand_font] {
                     if !f.0.is_null() {
                         let _ = DeleteObject(f.into());
                     }
+                }
+                for ic in st.owned_icons.into_iter().flatten() {
+                    let _ = DestroyIcon(ic);
                 }
                 drop(Box::from_raw(ptr));
             }

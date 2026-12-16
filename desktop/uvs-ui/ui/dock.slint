@@ -260,6 +260,7 @@ component AppCard inherits Rectangle {
 
 export component DockWindow inherits Window {
     title: "UnstableVS — Settings";
+    icon: brand_logo;
     preferred-width: 460px;
     preferred-height: 600px;
     min-width: 420px;
@@ -268,6 +269,8 @@ export component DockWindow inherits Window {
 
     // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps, 3 = Notifications & Widgets
     in-out property <int> active_tab: 0;
+    in-out property <image> brand_logo;
+    in-out property <bool> has_brand_logo: false;
 
     in-out property <string> device_name: "Searching for phone...";
     in-out property <string> device_detail: "Connect USB or Wireless debugging";
@@ -285,8 +288,9 @@ export component DockWindow inherits Window {
     // Stream Settings
     in-out property <int> resolution_idx: 0;  // 0 = 720p Smooth, 1 = 1080p Sharp
     in-out property <int> codec_idx: 0;       // 0 = H.264, 1 = H.265
-    in-out property <int> bitrate_mbps: 6;    // 4, 6, 8, 12
+    in-out property <int> bitrate_mbps: 4;    // 4, 6, 8, 12
     in-out property <int> max_fps: 60;        // 30, 60
+    in-out property <bool> smooth_video: true;
     in-out property <bool> virtual_display_mode: true;
     in-out property <bool> audio_enabled: true;
     in-out property <bool> keep_phone_on_top: false;
@@ -333,34 +337,74 @@ export component DockWindow inherits Window {
 
         // ── Header ───────────────────────────────────────────────────
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 10px;
             alignment: space-between;
 
-            VerticalLayout {
-                spacing: 2px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                // UnstableVS Brand Logo Badge with live connection status dot
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: #1B2030;
+
+                    if has_brand_logo: Image {
+                        width: 36px;
+                        height: 36px;
+                        source: brand_logo;
+                        image-fit: contain;
+                    }
 
                     Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        y: 6px;
-                        border-radius: 5px;
-                        background: device_connected ? #22C55E : #F59E0B;
-                    }
+                        x: 26px;
+                        y: 26px;
+                        width: 11px;
+                        height: 11px;
+                        border-radius: 6px;
+                        background: #111318;
 
-                    Text {
-                        text: device_connected ? device_name : "UnstableVS";
-                        color: #F9FAFB;
-                        font-size: 16px;
-                        font-weight: 700;
+                        Rectangle {
+                            x: 2px;
+                            y: 2px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 4px;
+                            background: device_connected ? #22C55E : #F59E0B;
+                        }
                     }
                 }
-                Text {
-                    text: device_detail;
-                    color: #9CA3AF;
-                    font-size: 11px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        Text {
+                            text: "UnstableVS";
+                            color: #F9FAFB;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+
+                        if device_connected: Text {
+                            text: "· " + device_name;
+                            color: #93C5FD;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: device_detail;
+                        color: #9CA3AF;
+                        font-size: 11px;
+                    }
                 }
             }
 
@@ -689,6 +733,33 @@ export component DockWindow inherits Window {
                             alignment: end;
                             SegBtn { label: "30 fps"; selected: max_fps == 30; clicked => { max_fps = 30; } }
                             SegBtn { label: "60 fps"; selected: max_fps == 60; clicked => { max_fps = 60; } }
+                        }
+                    }
+                }
+
+                // Video Pacing (PTS-Accurate Smooth Video vs Low Latency)
+                Rectangle {
+                    height: 46px;
+                    border-radius: 10px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: "Video Pacing";
+                            color: #F3F4F6;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            SegBtn { label: "Smooth Video"; selected: smooth_video; clicked => { smooth_video = true; } }
+                            SegBtn { label: "Low Latency"; selected: !smooth_video; clicked => { smooth_video = false; } }
                         }
                     }
                 }
