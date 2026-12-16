@@ -5397,6 +5397,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "uvs-installer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "flate2",
+ "image",
+ "slint",
+ "slint-build",
+ "uvs-ui",
+ "uvs-win",
+]
+
+[[package]]
 name = "uvs-media"
 version = "0.1.0"
 dependencies = [

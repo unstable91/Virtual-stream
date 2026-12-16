@@ -80,10 +80,10 @@ const PINCH_TIMER_ID: usize = 2;
 const PINCH_RELEASE_MS: u32 = 180;
 const POINTER_ID_PINCH_A: u64 = 10;
 const POINTER_ID_PINCH_B: u64 = 11;
-/// Sleek borderless top bezel (crisp UnstableVS logo + subtle status + tiny min/max/close).
-const TOP_BAR_DIP: i32 = 26;
-/// Compact bottom navigation bar.
-const NAV_BAR_DIP: i32 = 32;
+/// Ultra-slim borderless top bezel (compact logo + status + tiny min/max/close).
+const TOP_BAR_DIP: i32 = 19;
+/// Ultra-compact bottom navigation bar (`◁ ○` + `↻ ⚙`).
+const NAV_BAR_DIP: i32 = 22;
 
 const AUMID_FMTID: windows::core::GUID =
     windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
@@ -131,7 +131,6 @@ pub enum WindowEvent {
     Resized { width: u32, height: u32 },
     FlexResize { width: u16, height: u16 },
     OpenSettings,
-    OpenNotifications,
     Closed,
 }
 
@@ -148,38 +147,23 @@ const TOP_BUTTONS: [TopButton; 3] = [TopButton::Minimize, TopButton::Maximize, T
 enum NavButton {
     Back,
     Home,
-    Recents,
-    Notifications,
     Rotate,
-    ScreenPower,
     Settings,
 }
 
-const NAV_BUTTONS: [NavButton; 7] = [
+const NAV_BUTTONS: [NavButton; 4] = [
     NavButton::Back,
     NavButton::Home,
-    NavButton::Recents,
-    NavButton::Notifications,
     NavButton::Rotate,
-    NavButton::ScreenPower,
     NavButton::Settings,
 ];
 
 impl NavButton {
-    fn label(self, screen_off: bool) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Back => "◁",
             Self::Home => "○",
-            Self::Recents => "▢",
-            Self::Notifications => "🔔",
             Self::Rotate => "↻",
-            Self::ScreenPower => {
-                if screen_off {
-                    "☀"
-                } else {
-                    "☾"
-                }
-            }
             Self::Settings => "⚙",
         }
     }
@@ -248,13 +232,11 @@ struct PerWindowState {
     wheel_pinch: Option<WheelPinchState>,
     last_move_sent: Instant,
     bottom_swipe_start: Option<(i32, i32)>,
-    top_swipe_start: Option<(i32, i32)>,
     edge_swipe_fired: bool,
     clip_seq: u64,
     hovered: Option<HitItem>,
     pressed: Option<HitItem>,
     tracking_mouse: bool,
-    phone_screen_off: bool,
     nav_font: HFONT,
     top_btn_font: HFONT,
     title_font: HFONT,
@@ -289,8 +271,8 @@ impl PerWindowState {
 
     /// 3 very small top-right window control buttons (`─`, `□`, `✕`).
     fn top_button_rects(&self) -> [RECT; 3] {
-        let btn_w = self.scale(26).max(20);
-        let btn_h = (self.top_h - self.scale(4)).max(14);
+        let btn_w = self.scale(22).max(18);
+        let btn_h = (self.top_h - self.scale(3)).max(12);
         let gap = self.scale(2).max(1);
         let margin_r = self.scale(4).max(2);
         let top = (self.top_h - btn_h) / 2;
@@ -310,24 +292,24 @@ impl PerWindowState {
         [mk(0), mk(1), mk(2)]
     }
 
-    /// Compact bottom bar: small centered `◁ ○ ▢` + compact right-aligned `🔔 ↻ ☾ ⚙`.
-    fn nav_button_rects(&self) -> [RECT; 7] {
+    /// Ultra-compact bottom bar: small centered `◁ ○` + right-aligned `↻ ⚙`.
+    fn nav_button_rects(&self) -> [RECT; 4] {
         let bar = self.nav_bar_rect();
         let bar_w = (bar.right - bar.left).max(1);
-        let pad_y = self.scale(4).max(2);
+        let pad_y = self.scale(2).max(1);
         let top = bar.top + pad_y;
         let bottom = (bar.bottom - pad_y).max(top + 8);
 
-        let nav_w = self.scale(30).max(22);
-        let nav_gap = self.scale(4).max(2);
-        let util_w = self.scale(24).max(18);
+        let nav_w = self.scale(28).max(20);
+        let nav_gap = self.scale(6).max(3);
+        let util_w = self.scale(22).max(16);
         let util_gap = self.scale(2).max(1);
-        let margin_r = self.scale(6).max(3);
+        let margin_r = self.scale(5).max(3);
 
-        let util_total = 4 * util_w + 3 * util_gap;
+        let util_total = 2 * util_w + util_gap;
         let util_start_x = (bar.right - margin_r - util_total).max(bar.left);
 
-        let nav_total = 3 * nav_w + 2 * nav_gap;
+        let nav_total = 2 * nav_w + nav_gap;
         let ideal_nav_x = bar.left + (bar_w - nav_total) / 2;
         let max_nav_x = (util_start_x - self.scale(6) - nav_total).max(bar.left + self.scale(4));
         let nav_start_x = ideal_nav_x.min(max_nav_x).max(bar.left + self.scale(4));
@@ -342,11 +324,8 @@ impl PerWindowState {
         [
             mk(nav_start_x, nav_w),
             mk(nav_start_x + nav_w + nav_gap, nav_w),
-            mk(nav_start_x + 2 * (nav_w + nav_gap), nav_w),
             mk(util_start_x, util_w),
             mk(util_start_x + util_w + util_gap, util_w),
-            mk(util_start_x + 2 * (util_w + util_gap), util_w),
-            mk(util_start_x + 3 * (util_w + util_gap), util_w),
         ]
     }
 
@@ -467,43 +446,10 @@ impl PerWindowState {
                         meta_state: 0,
                     }));
             }
-            NavButton::Recents => {
-                let _ = self
-                    .event_tx
-                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
-                        action: KeyAction::Down,
-                        keycode: AKEYCODE_APP_SWITCH,
-                        repeat: 0,
-                        meta_state: 0,
-                    }));
-                let _ = self
-                    .event_tx
-                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
-                        action: KeyAction::Up,
-                        keycode: AKEYCODE_APP_SWITCH,
-                        repeat: 0,
-                        meta_state: 0,
-                    }));
-            }
-            NavButton::Notifications => {
-                let _ = self.event_tx.send(WindowEvent::OpenNotifications);
-                let _ = self
-                    .event_tx
-                    .send(WindowEvent::Control(ControlMsg::ExpandNotificationPanel));
-            }
             NavButton::Rotate => {
                 let _ = self
                     .event_tx
                     .send(WindowEvent::Control(ControlMsg::RotateDevice));
-            }
-            NavButton::ScreenPower => {
-                self.phone_screen_off = !self.phone_screen_off;
-                let _ = self
-                    .event_tx
-                    .send(WindowEvent::Control(ControlMsg::SetDisplayPower {
-                        on: !self.phone_screen_off,
-                    }));
-                self.invalidate_chrome();
             }
             NavButton::Settings => {
                 let _ = self.event_tx.send(WindowEvent::OpenSettings);
@@ -959,12 +905,12 @@ unsafe fn create_native_window(
             face,
         )
     };
-    let nav_font = make_font(12, 400, w!("Segoe UI Symbol"));
-    let top_btn_font = make_font(10, 400, w!("Segoe UI Symbol"));
-    let title_font = make_font(10, 400, w!("Segoe UI"));
-    let brand_font = make_font(11, 700, w!("Segoe UI"));
+    let nav_font = make_font(10, 400, w!("Segoe UI Symbol"));
+    let top_btn_font = make_font(8, 400, w!("Segoe UI Symbol"));
+    let title_font = make_font(9, 400, w!("Segoe UI"));
+    let brand_font = make_font(9, 700, w!("Segoe UI"));
 
-    let logo_px = ((16 * dpi) / 96).max(14);
+    let logo_px = ((12 * dpi) / 96).max(11);
     // Pre-composite logo cleanly onto top bar background (#0E0F13)
     let logo_bgra = render_logo_bgra_on(logo_px as u32, 0x0E, 0x0F, 0x13);
 
@@ -996,13 +942,11 @@ unsafe fn create_native_window(
         wheel_pinch: None,
         last_move_sent: Instant::now(),
         bottom_swipe_start: None,
-        top_swipe_start: None,
         edge_swipe_fired: false,
         clip_seq: 1,
         hovered: None,
         pressed: None,
         tracking_mouse: false,
-        phone_screen_off: false,
         nav_font,
         top_btn_font,
         title_font,
@@ -1150,13 +1094,13 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
         let top_rects = st.top_button_rects();
 
         // Anti-aliased UnstableVS logo badge on the left
-        let logo_x = st.scale(7);
+        let logo_x = st.scale(6);
         let logo_y = ((st.top_h - st.logo_px) / 2).max(1);
         blit_logo_bgra(hdc, logo_x, logo_y, st.logo_px, &st.logo_bgra);
 
         // Crisp "UnstableVS" brand wordmark right next to the logo
-        let brand_left = logo_x + st.logo_px + st.scale(6);
-        let brand_w = st.scale(64);
+        let brand_left = logo_x + st.logo_px + st.scale(5);
+        let brand_w = st.scale(56);
         let max_text_right = (top_rects[0].left - st.scale(6)).max(brand_left);
         let old_font = SelectObject(hdc, st.brand_font.into());
         if brand_left + st.scale(24) < max_text_right {
@@ -1274,12 +1218,9 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
         for (i, (btn, rect)) in NAV_BUTTONS.iter().zip(nav_rects.iter()).enumerate() {
             let is_pressed = st.pressed == Some(HitItem::Nav(i));
             let is_hovered = st.hovered == Some(HitItem::Nav(i));
-            let is_active = *btn == NavButton::ScreenPower && st.phone_screen_off;
 
             let fill = if is_pressed {
                 Some(COLORREF(0x0048_3A30))
-            } else if is_active {
-                Some(COLORREF(0x0090_5222))
             } else if is_hovered {
                 Some(COLORREF(0x002E_2824))
             } else {
@@ -1291,14 +1232,14 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
                 let pen = CreatePen(PS_SOLID, 1, col);
                 let ob = SelectObject(hdc, br.into());
                 let op = SelectObject(hdc, pen.into());
-                let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 7, 7);
+                let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 5, 5);
                 SelectObject(hdc, ob);
                 SelectObject(hdc, op);
                 let _ = DeleteObject(br.into());
                 let _ = DeleteObject(pen.into());
             }
 
-            let text_col = if is_active || is_hovered || is_pressed {
+            let text_col = if is_hovered || is_pressed {
                 COLORREF(0x00FF_FFFF)
             } else if *btn == NavButton::Settings {
                 COLORREF(0x00D8_B47A)
@@ -1307,7 +1248,7 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
             };
             SetTextColor(hdc, text_col);
             let mut r = *rect;
-            let mut wide: Vec<u16> = btn.label(st.phone_screen_off).encode_utf16().collect();
+            let mut wide: Vec<u16> = btn.label().encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
                 &mut wide,
@@ -1559,7 +1500,6 @@ unsafe extern "system" fn video_wnd_proc(
             st.edge_swipe_fired = false;
             st.bottom_swipe_start =
                 (st.canvas_h > 40 && y >= (st.canvas_h as i32 - 18)).then_some((x, y));
-            st.top_swipe_start = (st.canvas_h > 40 && y <= 18).then_some((x, y));
 
             if let Some(pos) =
                 map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
@@ -1614,15 +1554,6 @@ unsafe extern "system" fn video_wnd_proc(
                         st.trigger_nav(NavButton::Home);
                         return LRESULT(0);
                     }
-                    // Top edge swipe DOWN -> Notifications & Widgets panel!
-                    if let Some((_sx, sy)) = st.top_swipe_start
-                        && (y - sy) >= 48
-                    {
-                        st.edge_swipe_fired = true;
-                        cancel_touch(st, x, y);
-                        st.trigger_nav(NavButton::Notifications);
-                        return LRESULT(0);
-                    }
                 }
                 if !st.edge_swipe_fired
                     && st.last_move_sent.elapsed().as_millis() >= 15
@@ -1648,7 +1579,6 @@ unsafe extern "system" fn video_wnd_proc(
             if st.left_down {
                 st.left_down = false;
                 st.bottom_swipe_start = None;
-                st.top_swipe_start = None;
                 let was_pinch = st.ctrl_drag_pinch;
                 st.ctrl_drag_pinch = false;
                 let was_gesture = st.edge_swipe_fired;
@@ -1723,8 +1653,6 @@ unsafe extern "system" fn video_wnd_proc(
             let xbtn = ((wparam.0 >> 16) & 0xffff) as u16;
             if xbtn == 1 {
                 st.trigger_nav(NavButton::Back);
-            } else if xbtn == 2 {
-                st.trigger_nav(NavButton::Recents);
             }
             LRESULT(1)
         }
@@ -2117,17 +2045,8 @@ unsafe fn handle_keyboard(
                     }));
                 return LRESULT(0);
             }
-            0x4E if action == KeyAction::Down => {
-                // Alt+N = Notifications & Widgets Panel
-                st.trigger_nav(NavButton::Notifications);
-                return LRESULT(0);
-            }
             0x52 if action == KeyAction::Down => {
                 st.trigger_nav(NavButton::Rotate);
-                return LRESULT(0);
-            }
-            0x4F if action == KeyAction::Down => {
-                st.trigger_nav(NavButton::ScreenPower);
                 return LRESULT(0);
             }
             _ => {}

@@ -19,10 +19,9 @@ use tracing::{info, warn};
 use uvs_adb::discovery::{DiscoveryHandle, ServiceKind};
 use uvs_adb::protocol::{detect_windows_gateway_ips, probe_tcp_endpoint};
 use uvs_adb::{AdbClient, DeviceInfo, DeviceState, PairingSession};
-use uvs_proto::ControlMsg;
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg};
 use uvs_ui::{
-    AppRow, AppTile, DockWindow, NotificationItem, SystemTray, TrayAction, badge_color_for_package,
+    AppRow, AppTile, DockWindow, SystemTray, TrayAction, badge_color_for_package,
     png_path_to_slint_image, qr_to_slint_image, rgba_to_slint_image,
 };
 
@@ -30,7 +29,6 @@ use crate::config::AppConfig;
 use crate::icons::{
     CachedApp, icon_ico_path, icon_png_path, load_cached_apps, parse_and_cache_apps,
 };
-use crate::notifications::{PhoneSnapshot, QuickAction, fetch_phone_snapshot, run_quick_action};
 use crate::session::{LaunchOptions, SessionHost, run_server_query, run_window_session};
 
 enum UiUpdate {
@@ -51,7 +49,6 @@ enum UiUpdate {
         endpoint: Option<String>,
         switch_to_wireless: Option<String>,
     },
-    SnapshotLoaded(PhoneSnapshot),
 }
 
 struct GuiState {
@@ -65,8 +62,6 @@ struct GuiState {
     auto_started_once: bool,
     apps_synced_for_serial: Option<String>,
     ever_had_window: bool,
-    vol_cur: i32,
-    vol_max: i32,
     config: AppConfig,
 }
 
@@ -86,8 +81,6 @@ impl GuiState {
             auto_started_once: false,
             apps_synced_for_serial: None,
             ever_had_window: false,
-            vol_cur: 8,
-            vol_max: 16,
             config,
         }
     }
@@ -204,9 +197,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     let rt = Arc::new(tokio::runtime::Runtime::new()?);
     let host = SessionHost::new()?;
     let (settings_tx, settings_rx) = unbounded::<()>();
-    let (notif_tx, notif_rx) = unbounded::<()>();
     host.set_settings_callback(settings_tx);
-    host.set_notifications_callback(notif_tx);
 
     let tray_rgba = uvs_win::brand::render_logo_rgba(32);
     let tray = match SystemTray::new_with_icon(tray_rgba, 32) {
@@ -490,33 +481,11 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
     }
 
-    let spawn_notif_refresh = {
-        let rt = rt.clone();
-        let adb = adb.clone();
-        let state = state.clone();
-        let ui_tx = ui_tx.clone();
-        move || {
-            let Some(serial) = state.borrow().active_serial.clone() else {
-                return;
-            };
-            let adb = adb.clone();
-            let ui_tx = ui_tx.clone();
-            rt.spawn(async move {
-                let snap = fetch_phone_snapshot(&adb, &serial).await;
-                let _ = ui_tx.send(UiUpdate::SnapshotLoaded(snap));
-            });
-        }
-    };
-
     // ── Slint Callbacks ──────────────────────────────────────────────
     {
         let state = state.clone();
         let spawn_app_sync = spawn_app_sync.clone();
-        let spawn_notif_refresh = spawn_notif_refresh.clone();
         dock.on_tab_changed(move |tab| {
-            if tab == 3 {
-                spawn_notif_refresh();
-            }
             if tab == 2 {
                 let (serial, need_sync) = {
                     let st = state.borrow();
@@ -528,28 +497,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     state.borrow_mut().apps_synced_for_serial = Some(s.clone());
                     spawn_app_sync(s, false);
                 }
-            }
-        });
-    }
-
-    dock.on_refresh_notifications(spawn_notif_refresh.clone());
-
-    {
-        let host = host.clone();
-        let dock_weak = dock.as_weak();
-        let state = state.clone();
-        let launch_session = launch_session.clone();
-        dock.on_open_notification_app(move |pkg| {
-            let pkg_s = pkg.to_string();
-            if pkg_s.is_empty() || pkg_s == "android" {
-                return;
-            }
-            if !host.send_control("__phone_screen__", ControlMsg::StartApp(pkg_s.clone())) {
-                launch_session(Some(pkg_s));
-            }
-            if let Some(d) = dock_weak.upgrade() {
-                let _ = d.hide();
-                state.borrow_mut().settings_visible = false;
             }
         });
     }
@@ -897,47 +844,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     }
 
     {
-        let rt = rt.clone();
-        let adb = adb.clone();
-        let state = state.clone();
-        let ui_tx = ui_tx.clone();
-        dock.on_quick_control(move |kind, val| {
-            let (serial_opt, action) = {
-                let mut st = state.borrow_mut();
-                let act = match kind.as_str() {
-                    "wifi" => Some(QuickAction::SetWifi(val != 0)),
-                    "data" => Some(QuickAction::SetMobileData(val != 0)),
-                    "bluetooth" => Some(QuickAction::SetBluetooth(val != 0)),
-                    "dnd" => Some(QuickAction::SetDnd(val != 0)),
-                    "rotate" => Some(QuickAction::SetAutoRotate(val != 0)),
-                    "vol_delta" => {
-                        let step = (st.vol_max / 8).max(1);
-                        let next = (st.vol_cur + val * step).clamp(0, st.vol_max);
-                        st.vol_cur = next;
-                        Some(QuickAction::SetVolumeStep(next))
-                    }
-                    "brightness" => Some(QuickAction::SetBrightnessPct(val)),
-                    "media_prev" => Some(QuickAction::MediaPrev),
-                    "media_play" => Some(QuickAction::MediaPlayPause),
-                    "media_next" => Some(QuickAction::MediaNext),
-                    _ => None,
-                };
-                (st.active_serial.clone(), act)
-            };
-            if let (Some(serial), Some(act)) = (serial_opt, action) {
-                let adb = adb.clone();
-                let ui_tx = ui_tx.clone();
-                rt.spawn(async move {
-                    run_quick_action(&adb, &serial, act).await;
-                    tokio::time::sleep(Duration::from_millis(180)).await;
-                    let snap = fetch_phone_snapshot(&adb, &serial).await;
-                    let _ = ui_tx.send(UiUpdate::SnapshotLoaded(snap));
-                });
-            }
-        });
-    }
-
-    {
         let host = host.clone();
         let refresh_grid = refresh_grid.clone();
         dock.on_close_all_windows(move || {
@@ -980,7 +886,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let refresh_grid = refresh_grid.clone();
         let launch_session = launch_session.clone();
         let start_pairing_flow = start_pairing_flow.clone();
-        let spawn_notif_refresh = spawn_notif_refresh.clone();
 
         pump_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
             while settings_rx.try_recv().is_ok() {
@@ -993,21 +898,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                         d.set_active_tab(0);
                         let _ = d.show();
                         state.borrow_mut().settings_visible = true;
-                    }
-                }
-            }
-
-            while notif_rx.try_recv().is_ok() {
-                if let Some(d) = dock_weak.upgrade() {
-                    let vis = state.borrow().settings_visible;
-                    if vis && d.get_active_tab() == 3 {
-                        let _ = d.hide();
-                        state.borrow_mut().settings_visible = false;
-                    } else {
-                        d.set_active_tab(3);
-                        let _ = d.show();
-                        state.borrow_mut().settings_visible = true;
-                        spawn_notif_refresh();
                     }
                 }
             }
@@ -1153,76 +1043,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             std::thread::sleep(Duration::from_millis(200));
                             launch_session(None);
                         }
-                    }
-                    UiUpdate::SnapshotLoaded(snap) => {
-                        let bat_icon = if snap.widgets.charging { "⚡" } else { "🔋" };
-                        d.set_battery_text(SharedString::from(format!(
-                            "{bat_icon} {}%",
-                            snap.widgets.battery_level
-                        )));
-                        d.set_battery_sub(SharedString::from(format!(
-                            "{} • {:.1}°C",
-                            if snap.widgets.charging {
-                                "Charging"
-                            } else {
-                                "On Battery"
-                            },
-                            snap.widgets.temp_c
-                        )));
-                        d.set_weather_text(SharedString::from(
-                            snap.widgets
-                                .weather_summary
-                                .unwrap_or_else(|| d.get_device_detail().to_string()),
-                        ));
-
-                        d.set_ctrl_wifi(snap.controls.wifi_on);
-                        d.set_ctrl_mobile_data(snap.controls.mobile_data_on);
-                        d.set_ctrl_bluetooth(snap.controls.bluetooth_on);
-                        d.set_ctrl_dnd(snap.controls.dnd_on);
-                        d.set_ctrl_auto_rotate(snap.controls.auto_rotate_on);
-                        let vol_pct = if snap.controls.volume_max > 0 {
-                            ((snap.controls.volume_cur as f32 / snap.controls.volume_max as f32)
-                                * 100.0)
-                                .round() as i32
-                        } else {
-                            0
-                        };
-                        d.set_ctrl_volume_pct(vol_pct);
-                        d.set_ctrl_brightness_pct(snap.controls.brightness_pct);
-
-                        let mut st = state.borrow_mut();
-                        st.vol_cur = snap.controls.volume_cur;
-                        st.vol_max = snap.controls.volume_max.max(1);
-                        let items: Vec<NotificationItem> = snap
-                            .notifications
-                            .into_iter()
-                            .map(|n| {
-                                let app_name = st
-                                    .apps
-                                    .iter()
-                                    .find(|a| a.package_name == n.package_name)
-                                    .map(|a| a.name.clone())
-                                    .unwrap_or_else(|| n.package_name.clone());
-                                let icon = st.get_icon(&n.package_name);
-                                let initial = app_name
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('?')
-                                    .to_uppercase()
-                                    .to_string();
-                                NotificationItem {
-                                    app_name: SharedString::from(app_name),
-                                    package_name: SharedString::from(&n.package_name),
-                                    title: SharedString::from(n.title),
-                                    text: SharedString::from(n.text),
-                                    has_icon: icon.is_some(),
-                                    icon: icon.unwrap_or_default(),
-                                    badge_color: badge_color_for_package(&n.package_name),
-                                    initial: SharedString::from(initial),
-                                }
-                            })
-                            .collect();
-                        d.set_notifications(ModelRc::new(VecModel::from(items)));
                     }
                 }
             }

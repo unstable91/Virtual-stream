@@ -1,0 +1,275 @@
+component CheckRow inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked: true;
+    in property <bool> enabled: true;
+
+    height: 36px;
+    border-radius: 9px;
+    background: ta.has-hover && enabled ? #1C202C : #151821;
+    border-width: 1px;
+    border-color: #242938;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: start;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: 9px;
+            border-radius: 5px;
+            background: checked ? #2563EB : #222736;
+            border-width: 1px;
+            border-color: checked ? #60A5FA : #3B4259;
+
+            if checked: Text {
+                text: "✓";
+                color: #FFFFFF;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: label;
+            color: enabled ? #E5E7EB : #6B7280;
+            font-size: 12.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component PrimaryBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: true;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 38px;
+    border-radius: 10px;
+    background: !enabled ? #1F2433
+        : danger ? (ta.pressed ? #991B1B : (ta.has-hover ? #DC2626 : #B91C1C))
+        : accent ? (ta.pressed ? #1D4ED8 : (ta.has-hover ? #3B82F6 : #2563EB))
+        : (ta.pressed ? #2D3347 : (ta.has-hover ? #252A3B : #1B1F2C));
+    border-width: 1px;
+    border-color: !enabled ? #2A3042 : (danger ? #EF4444 : (accent ? #60A5FA : #31384D));
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: label;
+        color: enabled ? #FFFFFF : #6B7280;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component InstallerWindow inherits Window {
+    title: "UnstableVS Setup";
+    icon: brand_logo;
+    width: 460px;
+    height: 410px;
+    no-frame: false;
+    background: #101218;
+
+    in-out property <image> brand_logo;
+    in-out property <bool> has_brand_logo: false;
+    in-out property <string> version_text: "v0.1.0 · Windows 11 (x64)";
+    in-out property <string> install_path: "";
+    in-out property <bool> already_installed: false;
+    in-out property <bool> create_desktop_shortcut: true;
+    in-out property <bool> create_start_menu: true;
+    in-out property <bool> launch_after: true;
+
+    // 0 = Ready, 1 = Working, 2 = Installed, 3 = Uninstalled, 4 = Error
+    in-out property <int> stage: 0;
+    in-out property <float> progress: 0.0;
+    in-out property <string> status_text: "Ready to install UnstableVS on your PC.";
+
+    callback start_install();
+    callback start_uninstall();
+    callback launch_app();
+    callback close_setup();
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+
+        // ── Hero Brand Header ────────────────────────────────────────
+        HorizontalLayout {
+            spacing: 14px;
+            alignment: start;
+
+            Rectangle {
+                width: 54px;
+                height: 54px;
+                border-radius: 14px;
+                background: #1A1F2E;
+
+                if has_brand_logo: Image {
+                    width: 54px;
+                    height: 54px;
+                    source: brand_logo;
+                    image-fit: contain;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 3px;
+                alignment: center;
+
+                Text {
+                    text: "UnstableVS Setup";
+                    color: #F9FAFB;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: "Native Android-to-Windows 11 Virtual Phone  ·  " + version_text;
+                    color: #9CA3AF;
+                    font-size: 11.5px;
+                }
+            }
+        }
+
+        // ── Install Path Card ────────────────────────────────────────
+        Rectangle {
+            height: 52px;
+            border-radius: 10px;
+            background: #151821;
+            border-width: 1px;
+            border-color: #242938;
+
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 2px;
+                alignment: center;
+
+                Text {
+                    text: "INSTALL LOCATION (NO ADMIN REQUIRED)";
+                    color: #60A5FA;
+                    font-size: 9.5px;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: install_path;
+                    color: #E5E7EB;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // ── Options ──────────────────────────────────────────────────
+        VerticalLayout {
+            spacing: 7px;
+
+            CheckRow {
+                label: "Create Desktop shortcut (UnstableVS)";
+                checked <=> create_desktop_shortcut;
+                enabled: stage == 0;
+            }
+            CheckRow {
+                label: "Add to Start Menu";
+                checked <=> create_start_menu;
+                enabled: stage == 0;
+            }
+            CheckRow {
+                label: "Launch UnstableVS when setup finishes";
+                checked <=> launch_after;
+                enabled: stage == 0;
+            }
+        }
+
+        // ── Progress & Status ────────────────────────────────────────
+        VerticalLayout {
+            spacing: 6px;
+
+            Rectangle {
+                height: 8px;
+                border-radius: 4px;
+                background: #1D2230;
+                clip: true;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * max(0.0, min(1.0, progress));
+                    height: parent.height;
+                    border-radius: 4px;
+                    background: stage == 4 ? #EF4444 : (stage == 2 ? #22C55E : #3B82F6);
+                }
+            }
+
+            Text {
+                text: status_text;
+                color: stage == 4 ? #FCA5A5 : (stage == 2 ? #86EFAC : #9CA3AF);
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        // ── Action Buttons ───────────────────────────────────────────
+        HorizontalLayout {
+            spacing: 8px;
+
+            if stage == 0 && already_installed: PrimaryBtn {
+                horizontal-stretch: 1;
+                label: "Uninstall";
+                accent: false;
+                danger: true;
+                clicked => { root.start_uninstall(); }
+            }
+
+            if stage == 0: PrimaryBtn {
+                horizontal-stretch: 2;
+                label: already_installed ? "Update / Reinstall UnstableVS" : "Install UnstableVS";
+                accent: true;
+                clicked => { root.start_install(); }
+            }
+
+            if stage == 1: PrimaryBtn {
+                horizontal-stretch: 1;
+                label: "Installing...";
+                enabled: false;
+            }
+
+            if stage == 2: PrimaryBtn {
+                horizontal-stretch: 2;
+                label: "Launch UnstableVS";
+                accent: true;
+                clicked => { root.launch_app(); }
+            }
+
+            if stage == 2 || stage == 3 || stage == 4: PrimaryBtn {
+                horizontal-stretch: 1;
+                label: "Close";
+                accent: false;
+                clicked => { root.close_setup(); }
+            }
+        }
+    }
+}

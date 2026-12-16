@@ -12,17 +12,6 @@ export struct AppTile {
     badge_color: color,
 }
 
-export struct NotificationItem {
-    app_name: string,
-    package_name: string,
-    title: string,
-    text: string,
-    has_icon: bool,
-    icon: image,
-    badge_color: color,
-    initial: string,
-}
-
 export struct AppRow {
     c0: AppTile,
     has_c0: bool,
@@ -267,7 +256,7 @@ export component DockWindow inherits Window {
     min-height: 500px;
     background: #111318;
 
-    // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps, 3 = Notifications & Widgets
+    // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps
     in-out property <int> active_tab: 0;
     in-out property <image> brand_logo;
     in-out property <bool> has_brand_logo: false;
@@ -278,19 +267,6 @@ export component DockWindow inherits Window {
     in-out property <bool> loading_apps: false;
     in-out property <string> status_text: "Ready";
     in-out property <int> active_windows: 0;
-
-    // Live Widgets, Control Center & Notifications (Tab 3)
-    in-out property <string> battery_text: "--%";
-    in-out property <string> battery_sub: "Battery";
-    in-out property <string> weather_text: "No weather widget active";
-    in-out property <bool> ctrl_wifi: false;
-    in-out property <bool> ctrl_mobile_data: false;
-    in-out property <bool> ctrl_bluetooth: false;
-    in-out property <bool> ctrl_dnd: false;
-    in-out property <bool> ctrl_auto_rotate: false;
-    in-out property <int> ctrl_volume_pct: 50;
-    in-out property <int> ctrl_brightness_pct: 50;
-    in-out property <[NotificationItem]> notifications: [];
 
     // Stream Settings
     in-out property <int> resolution_idx: 0;  // 0 = 720p Smooth, 1 = 1080p Sharp
@@ -333,9 +309,6 @@ export component DockWindow inherits Window {
     callback disable_tcpip_usb();
     callback start_qr_pairing();
     callback manual_pair(string, string);
-    callback refresh_notifications();
-    callback open_notification_app(string);
-    callback quick_control(string, int);
     callback close_all_windows();
     callback hide_window();
 
@@ -428,15 +401,6 @@ export component DockWindow inherits Window {
             spacing: 5px;
             SegBtn {
                 horizontal-stretch: 1;
-                label: "🔔 Panel";
-                selected: active_tab == 3;
-                clicked => {
-                    active_tab = 3;
-                    root.tab_changed(3);
-                }
-            }
-            SegBtn {
-                horizontal-stretch: 1;
                 label: "⚙ Settings";
                 selected: active_tab == 0;
                 clicked => {
@@ -461,338 +425,6 @@ export component DockWindow inherits Window {
                 clicked => {
                     active_tab = 2;
                     root.tab_changed(2);
-                }
-            }
-        }
-
-        // ── TAB 3: Live Phone Widgets & Notification Panel ───────────
-        if active_tab == 3: VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 8px;
-
-            // Widgets Row (Battery + Weather/Status)
-            HorizontalLayout {
-                spacing: 8px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 60px;
-                    border-radius: 12px;
-                    background: #171B26;
-                    border-width: 1px;
-                    border-color: #263044;
-                    VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
-                        alignment: center;
-                        Text {
-                            text: battery_text;
-                            color: #34D399;
-                            font-size: 18px;
-                            font-weight: 700;
-                        }
-                        Text {
-                            text: battery_sub;
-                            color: #9CA3AF;
-                            font-size: 10px;
-                            overflow: elide;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    horizontal-stretch: 2;
-                    height: 60px;
-                    border-radius: 12px;
-                    background: #171B26;
-                    border-width: 1px;
-                    border-color: #263044;
-                    VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
-                        alignment: center;
-                        Text {
-                            text: "Phone Status & Weather";
-                            color: #93C5FD;
-                            font-size: 10px;
-                            font-weight: 600;
-                        }
-                        Text {
-                            text: weather_text;
-                            color: #F3F4F6;
-                            font-size: 11px;
-                            font-weight: 500;
-                            overflow: elide;
-                        }
-                    }
-                }
-            }
-
-            // Phone Control Center — Quick Settings Tiles
-            HorizontalLayout {
-                spacing: 6px;
-                SegBtn {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    label: ctrl_wifi ? "📶 Wi-Fi On" : "📶 Wi-Fi";
-                    selected: ctrl_wifi;
-                    clicked => {
-                        ctrl_wifi = !ctrl_wifi;
-                        root.quick_control("wifi", ctrl_wifi ? 1 : 0);
-                    }
-                }
-                SegBtn {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    label: ctrl_mobile_data ? "📡 5G On" : "📡 Data";
-                    selected: ctrl_mobile_data;
-                    clicked => {
-                        ctrl_mobile_data = !ctrl_mobile_data;
-                        root.quick_control("data", ctrl_mobile_data ? 1 : 0);
-                    }
-                }
-                SegBtn {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    label: ctrl_bluetooth ? "ᛒ BT On" : "ᛒ BT";
-                    selected: ctrl_bluetooth;
-                    clicked => {
-                        ctrl_bluetooth = !ctrl_bluetooth;
-                        root.quick_control("bluetooth", ctrl_bluetooth ? 1 : 0);
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 6px;
-                SegBtn {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    label: ctrl_dnd ? "🌙 DND On" : "🌙 DND";
-                    selected: ctrl_dnd;
-                    clicked => {
-                        ctrl_dnd = !ctrl_dnd;
-                        root.quick_control("dnd", ctrl_dnd ? 1 : 0);
-                    }
-                }
-                SegBtn {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    label: ctrl_auto_rotate ? "↻ Rotate On" : "↻ Rotate";
-                    selected: ctrl_auto_rotate;
-                    clicked => {
-                        ctrl_auto_rotate = !ctrl_auto_rotate;
-                        root.quick_control("rotate", ctrl_auto_rotate ? 1 : 0);
-                    }
-                }
-                HorizontalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 4px;
-                    ActionBtn {
-                        horizontal-stretch: 1;
-                        height: 36px;
-                        label: "⏮";
-                        clicked => { root.quick_control("media_prev", 0); }
-                    }
-                    ActionBtn {
-                        horizontal-stretch: 1;
-                        height: 36px;
-                        label: "⏯";
-                        accent: true;
-                        clicked => { root.quick_control("media_play", 0); }
-                    }
-                    ActionBtn {
-                        horizontal-stretch: 1;
-                        height: 36px;
-                        label: "⏭";
-                        clicked => { root.quick_control("media_next", 0); }
-                    }
-                }
-            }
-
-            // Volume & Brightness Sliders
-            HorizontalLayout {
-                spacing: 6px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 40px;
-                    border-radius: 10px;
-                    background: #171B26;
-                    border-width: 1px;
-                    border-color: #263044;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 6px;
-                        spacing: 6px;
-                        alignment: space-between;
-                        Text {
-                            text: "🔊 " + ctrl_volume_pct + "%";
-                            color: #E5E7EB;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            alignment: end;
-                            ActionBtn {
-                                label: "−";
-                                min-width: 28px;
-                                height: 26px;
-                                clicked => { root.quick_control("vol_delta", -1); }
-                            }
-                            ActionBtn {
-                                label: "+";
-                                min-width: 28px;
-                                height: 26px;
-                                clicked => { root.quick_control("vol_delta", 1); }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 40px;
-                    border-radius: 10px;
-                    background: #171B26;
-                    border-width: 1px;
-                    border-color: #263044;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 6px;
-                        spacing: 6px;
-                        alignment: space-between;
-                        Text {
-                            text: "☀ " + ctrl_brightness_pct + "%";
-                            color: #E5E7EB;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            alignment: end;
-                            ActionBtn {
-                                label: "−";
-                                min-width: 28px;
-                                height: 26px;
-                                clicked => {
-                                    ctrl_brightness_pct = max(5, ctrl_brightness_pct - 15);
-                                    root.quick_control("brightness", ctrl_brightness_pct);
-                                }
-                            }
-                            ActionBtn {
-                                label: "+";
-                                min-width: 28px;
-                                height: 26px;
-                                clicked => {
-                                    ctrl_brightness_pct = min(100, ctrl_brightness_pct + 15);
-                                    root.quick_control("brightness", ctrl_brightness_pct);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                alignment: space-between;
-                Text {
-                    text: "Active Notifications (" + notifications.length + ") — click to open in Virtual Phone";
-                    color: #9CA3AF;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                ActionBtn {
-                    label: "↻";
-                    min-width: 32px;
-                    height: 26px;
-                    clicked => { root.refresh_notifications(); }
-                }
-            }
-
-            if notifications.length == 0: Rectangle {
-                vertical-stretch: 1;
-                border-radius: 12px;
-                background: #171921;
-                border-width: 1px;
-                border-color: #242836;
-                Text {
-                    text: "No active notifications on your phone.";
-                    color: #6B7280;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            if notifications.length > 0: ScrollView {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    spacing: 6px;
-                    padding-right: 4px;
-                    for n in notifications: Rectangle {
-                        min-height: 58px;
-                        border-radius: 10px;
-                        background: nta.pressed ? #262C3D : (nta.has-hover ? #1F2432 : #171921);
-                        border-width: 1px;
-                        border-color: nta.has-hover ? #3B82F6 : #242836;
-
-                        nta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open_notification_app(n.package_name); }
-                        }
-
-                        HorizontalLayout {
-                            padding: 10px;
-                            spacing: 10px;
-                            alignment: start;
-
-                            Rectangle {
-                                width: 34px;
-                                height: 34px;
-                                border-radius: 8px;
-                                clip: true;
-                                background: n.has_icon ? transparent : n.badge_color;
-
-                                if n.has_icon: Image {
-                                    width: 34px;
-                                    height: 34px;
-                                    source: n.icon;
-                                    image-fit: contain;
-                                }
-                                if !n.has_icon: Text {
-                                    text: n.initial;
-                                    color: #FFFFFF;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 2px;
-                                alignment: center;
-                                Text {
-                                    text: n.title != "" ? n.title : n.app_name;
-                                    color: #F3F4F6;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    overflow: elide;
-                                }
-                                if n.text != "": Text {
-                                    text: n.text;
-                                    color: #9CA3AF;
-                                    font-size: 11px;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

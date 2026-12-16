@@ -9,7 +9,6 @@
 mod config;
 mod gui;
 mod icons;
-mod notifications;
 mod session;
 
 use std::time::Duration;

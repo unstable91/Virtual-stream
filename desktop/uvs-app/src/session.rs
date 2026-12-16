@@ -32,12 +32,10 @@ const REMOTE_HASH_PATH: &str = "/data/local/tmp/uvs-server.sha256";
 const REMOTE_COMPANION_PATH: &str = "/data/local/tmp/uvs-companion.apk";
 const REMOTE_COMPANION_HASH_PATH: &str = "/data/local/tmp/uvs-companion.sha256";
 pub const COMPANION_PACKAGE: &str = "com.unstablevs.companion";
-const COMPANION_LISTENER: &str =
-    "com.unstablevs.companion/com.unstablevs.companion.NotificationBridgeService";
 
 /// Embedded `uvs-server.jar` built from `android/server/`.
 pub const SERVER_JAR_BYTES: &[u8] = include_bytes!("../assets/uvs-server.jar");
-/// Embedded `uvs-companion.apk` built from `android/companion/` (Virtual Phone Home + Widgets + App Drawer + Notification Shade).
+/// Embedded `uvs-companion.apk` built from `android/companion/` (Virtual Phone Home + Widgets + App Drawer).
 pub const COMPANION_APK_BYTES: &[u8] = include_bytes!("../assets/uvs-companion.apk");
 
 pub fn server_jar_sha256() -> String {
@@ -99,7 +97,6 @@ pub struct SessionHost {
     active: Mutex<HashMap<String, Arc<WindowHandle>>>,
     controls: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<ControlMsg>>>,
     settings_tx: Mutex<Option<Sender<()>>>,
-    notif_tx: Mutex<Option<Sender<()>>>,
 }
 
 impl SessionHost {
@@ -113,16 +110,11 @@ impl SessionHost {
             active: Mutex::new(HashMap::new()),
             controls: Mutex::new(HashMap::new()),
             settings_tx: Mutex::new(None),
-            notif_tx: Mutex::new(None),
         }))
     }
 
     pub fn set_settings_callback(&self, tx: Sender<()>) {
         *self.settings_tx.lock() = Some(tx);
-    }
-
-    pub fn set_notifications_callback(&self, tx: Sender<()>) {
-        *self.notif_tx.lock() = Some(tx);
     }
 
     pub fn notify_open_settings(&self) {
@@ -131,12 +123,7 @@ impl SessionHost {
         }
     }
 
-    pub fn notify_open_notifications(&self) {
-        if let Some(tx) = self.notif_tx.lock().as_ref() {
-            let _ = tx.send(());
-        }
-    }
-
+    #[allow(dead_code)]
     pub fn send_control(&self, key: &str, msg: ControlMsg) -> bool {
         if let Some(tx) = self.controls.lock().get(key) {
             tx.send(msg).is_ok()
@@ -240,14 +227,11 @@ pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
     };
 
     if hash_ok && installed {
-        // Ensure notification listener & real Android AppWidgetHost binding remain granted.
+        // Ensure real Android AppWidgetHost binding remains granted.
         let _ = adb
             .shell_exec(
                 serial,
-                &format!(
-                    "cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null; \
-                     appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"
-                ),
+                &format!("appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"),
             )
             .await;
         debug!(serial, "uvs-companion.apk already installed & up to date");
@@ -282,14 +266,13 @@ pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
                 .shell_exec(
                     serial,
                     &format!(
-                        "cmd notification allow_listener {COMPANION_LISTENER} 2>/dev/null; \
-                         appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"
+                        "appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"
                     ),
                 )
                 .await;
             info!(
                 serial,
-                "UnstableVS Home companion installed & notification bridge enabled"
+                "UnstableVS Home companion installed & widget host enabled"
             );
             true
         }
@@ -907,9 +890,6 @@ async fn run_window_session_inner(
                         }
                         Some(WindowEvent::OpenSettings) => {
                             host.notify_open_settings();
-                        }
-                        Some(WindowEvent::OpenNotifications) => {
-                            host.notify_open_notifications();
                         }
                         Some(WindowEvent::FlexResize { width, height }) => {
                             let bytes = ControlMsg::ResizeDisplay { width, height }.to_bytes();

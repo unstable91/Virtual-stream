@@ -26,16 +26,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Real-time NotificationListener feeding both in-phone Shade and Windows host -->
-        <service
-            android:name=".NotificationBridgeService"
-            android:exported="true"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
         <!-- M3: Exposes files pushed from Windows to target Android apps via content:// URIs -->
         <provider
             android:name=".ShareFileProvider"

@@ -102,7 +102,6 @@ class HomeActivity : Activity() {
     private lateinit var shadeOverlay: LinearLayout
 
     // Status bar
-    private lateinit var statusNotifDot: View
     private lateinit var statusNetText: TextView
     private lateinit var statusBattText: TextView
 
@@ -119,14 +118,10 @@ class HomeActivity : Activity() {
     private lateinit var shadeMuteLabel: TextView
     private lateinit var shadeRingerCircle: TextView
     private lateinit var shadeRingerLabel: TextView
-    private lateinit var shadeNotifHeader: TextView
-    private lateinit var shadeNotifList: LinearLayout
 
     // Touch gesture state
     private var gestureStartX = 0f
     private var gestureStartY = 0f
-
-    private val notifListener: () -> Unit = { refreshNotificationsUi() }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -155,10 +150,6 @@ class HomeActivity : Activity() {
         loadWallpaper()
         loadSavedWidgetsOrDefaults()
         loadAppsAsync()
-
-        NotificationStore.addListener(notifListener)
-        NotificationStore.refreshNow()
-        refreshNotificationsUi()
     }
 
     override fun onStart() {
@@ -186,8 +177,6 @@ class HomeActivity : Activity() {
         updateBatteryUi(null)
         updateNetworkUi()
         updateAudioUi()
-        NotificationStore.refreshNow()
-        refreshNotificationsUi()
         mainHandler.removeCallbacks(periodicRefresh)
         mainHandler.postDelayed(periodicRefresh, 5000)
     }
@@ -199,11 +188,6 @@ class HomeActivity : Activity() {
             unregisterReceiver(batteryReceiver)
         } catch (_: Throwable) {
         }
-    }
-
-    override fun onDestroy() {
-        NotificationStore.removeListener(notifListener)
-        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
@@ -472,15 +456,6 @@ class HomeActivity : Activity() {
             setTextColor(Color.WHITE)
             setShadowLayer(3f, 0f, 1f, Color.parseColor("#66000000"))
         })
-
-        statusNotifDot = View(this).apply {
-            background = circleBg("#60A5FA")
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
-                marginStart = dp(6)
-            }
-        }
-        bar.addView(statusNotifDot)
 
         bar.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
@@ -762,42 +737,10 @@ class HomeActivity : Activity() {
         volPill.addView(shadeVolPct)
         root.addView(volPill)
 
-        // Notifications header
-        val nHdr = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(16), dp(2), dp(8))
-        }
-        shadeNotifHeader = TextView(this).apply {
-            text = "Notifications"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(Color.parseColor("#CBD5E1"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        nHdr.addView(shadeNotifHeader)
-        nHdr.addView(TextView(this).apply {
-            text = "Clear all"
-            textSize = 12f
-            setTextColor(Color.parseColor("#93C5FD"))
-            setPadding(dp(8), dp(2), dp(4), dp(2))
-            setOnClickListener { NotificationStore.clearAll() }
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
+            setOnClickListener { setShadeVisible(false) }
         })
-        root.addView(nHdr)
-
-        val nScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            )
-        }
-        shadeNotifList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        nScroll.addView(shadeNotifList)
-        root.addView(nScroll)
 
         // Bottom swipe-up close handle
         val closeHandle = FrameLayout(this).apply {
@@ -1265,97 +1208,10 @@ class HomeActivity : Activity() {
         if (visible) {
             drawerOverlay.visibility = View.GONE
             updateAudioUi()
-            NotificationStore.refreshNow()
-            refreshNotificationsUi()
         }
     }
 
-    // ── Live Status, Audio & Notification Updates ────────────────────────────
-
-    private fun refreshNotificationsUi() {
-        val items = NotificationStore.items
-        statusNotifDot.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
-        shadeNotifHeader.text = if (items.isEmpty()) "Notifications" else "Notifications (${items.size})"
-
-        shadeNotifList.removeAllViews()
-        if (items.isEmpty()) {
-            shadeNotifList.addView(TextView(this).apply {
-                text = "No notifications"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#6B7794"))
-                setPadding(0, dp(28), 0, dp(28))
-            })
-            return
-        }
-        for (n in items) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(10), dp(10))
-                background = pillBg("#1AFFFFFF", 16)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = dp(8) }
-                setOnClickListener {
-                    setShadeVisible(false)
-                    launchAppOnCurrentDisplay(n.packageName)
-                }
-            }
-            val icon = try {
-                packageManager.getApplicationIcon(n.packageName)
-            } catch (_: Throwable) {
-                packageManager.defaultActivityIcon
-            }
-            row.addView(ImageView(this).apply {
-                setImageDrawable(icon)
-                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
-                    marginEnd = dp(10)
-                }
-            })
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = "${n.appName} · ${formatAge(n.postTime)}"
-                textSize = 10.5f
-                setTextColor(Color.parseColor("#93C5FD"))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            col.addView(TextView(this).apply {
-                text = n.title
-                textSize = 13f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            if (n.text.isNotEmpty()) {
-                col.addView(TextView(this).apply {
-                    text = n.text
-                    textSize = 11.5f
-                    setTextColor(Color.parseColor("#D1D5DB"))
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-            }
-            row.addView(col)
-            if (n.clearable) {
-                row.addView(TextView(this).apply {
-                    text = "✕"
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    setTextColor(Color.parseColor("#9CA3AF"))
-                    layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
-                    setOnClickListener { NotificationStore.dismiss(n.key) }
-                })
-            }
-            shadeNotifList.addView(row)
-        }
-    }
+    // ── Live Status & Audio Updates ──────────────────────────────────────────
 
     private fun updateBatteryUi(intentArg: Intent?) {
         val intent = intentArg ?: try {
@@ -1554,16 +1410,6 @@ class HomeActivity : Activity() {
         return GradientDrawable().apply {
             setColor(Color.parseColor(fillHex))
             cornerRadius = dp(radiusDp).toFloat()
-        }
-    }
-
-    private fun formatAge(postTimeMs: Long): String {
-        val diffSec = ((System.currentTimeMillis() - postTimeMs) / 1000L).coerceAtLeast(0L)
-        return when {
-            diffSec < 60 -> "now"
-            diffSec < 3600 -> "${diffSec / 60}m"
-            diffSec < 86400 -> "${diffSec / 3600}h"
-            else -> "${diffSec / 86400}d"
         }
     }
 
