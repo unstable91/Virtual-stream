@@ -1,0 +1,26 @@
+UnstableVS
+Copyright (C) 2026 UnstableVS contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------
+
+1. scrcpy server (android/server/)
+   Copyright (C) 2018 Genymobile
+   Copyright (C) 2018-2026 Romain Vimont
+   Licensed under the Apache License, Version 2.0.
+   https://github.com/Genymobile/scrcpy
+   The vendored sources are modified; see android/server/PATCHES.md.
+
+2. FFmpeg (redistributed as unmodified shared libraries, avcodec/avutil/... DLLs)
+   Licensed under the GNU Lesser General Public License v2.1 or later.
+   https://ffmpeg.org/ - binaries from https://github.com/BtbN/FFmpeg-Builds
+   (LGPL "lgpl-shared" variant; no GPL components are linked).
+   The corresponding source code is available at https://git.ffmpeg.org/ffmpeg.git
+
+3. Android SDK Platform-Tools (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll)
+   Copyright (C) The Android Open Source Project.
+   Redistributed under the Android Software Development Kit License Agreement.
+   https://developer.android.com/tools/releases/platform-tools

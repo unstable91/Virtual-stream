@@ -1,0 +1,25 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Fetched third-party binaries (see scripts/fetch-deps.ps1)
+/third_party/
+
+# Android / Gradle
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# Generated server jar embedded in the host
+desktop/uvs-app/assets/uvs-server.jar
+desktop/uvs-app/assets/uvs-server.version
+
+# Test fixtures generated locally
+desktop/uvs-media/tests/fixtures/*.h264
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
