@@ -206,6 +206,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
         dock.set_bitrate_mbps((st.config.default_bitrate / 1_000_000).clamp(4, 16) as i32);
         dock.set_max_fps(if st.config.max_fps <= 30 { 30 } else { 60 });
+        dock.set_virtual_display_mode(st.config.virtual_display_mode);
         dock.set_audio_enabled(st.config.audio_enabled);
         dock.set_keep_phone_on_top(st.config.always_on_top);
         dock.set_turn_screen_off(st.config.turn_screen_off);
@@ -305,6 +306,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     bit_rate: st.config.default_bitrate,
                     max_fps: st.config.max_fps,
                     video_encoder: None,
+                    virtual_display: st.config.virtual_display_mode,
                     audio: st.config.audio_enabled,
                     flex_display: false,
                     always_on_top: st.config.always_on_top,
@@ -449,6 +451,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                 };
                 st.config.default_bitrate = (d.get_bitrate_mbps().clamp(4, 16) as u32) * 1_000_000;
                 st.config.max_fps = if d.get_max_fps() <= 30 { 30 } else { 60 };
+                st.config.virtual_display_mode = d.get_virtual_display_mode();
                 st.config.audio_enabled = d.get_audio_enabled();
                 st.config.always_on_top = d.get_keep_phone_on_top();
                 st.config.turn_screen_off = d.get_turn_screen_off();

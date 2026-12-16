@@ -18,6 +18,8 @@ pub struct AppConfig {
     #[serde(default = "default_max_fps")]
     pub max_fps: u32,
     #[serde(default = "default_true")]
+    pub virtual_display_mode: bool,
+    #[serde(default = "default_true")]
     pub audio_enabled: bool,
     #[serde(default)]
     pub always_on_top: bool,
@@ -35,6 +37,7 @@ impl Default for AppConfig {
             default_codec: default_codec(),
             default_bitrate: default_bitrate(),
             max_fps: default_max_fps(),
+            virtual_display_mode: true,
             audio_enabled: true,
             always_on_top: false,
             turn_screen_off: false,

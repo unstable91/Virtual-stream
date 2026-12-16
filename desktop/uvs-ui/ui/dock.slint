@@ -269,6 +269,7 @@ export component DockWindow inherits Window {
     in-out property <int> codec_idx: 0;       // 0 = H.264, 1 = H.265
     in-out property <int> bitrate_mbps: 8;    // 4, 8, 12, 16
     in-out property <int> max_fps: 60;        // 30, 60
+    in-out property <bool> virtual_display_mode: true;
     in-out property <bool> audio_enabled: true;
     in-out property <bool> keep_phone_on_top: false;
     in-out property <bool> turn_screen_off: false;
@@ -466,6 +467,12 @@ export component DockWindow inherits Window {
                             SegBtn { label: "60 fps"; selected: max_fps == 60; clicked => { max_fps = 60; } }
                         }
                     }
+                }
+
+                ToggleRow {
+                    title: "Virtual Phone Mode (Keep Phone Off & Locked)";
+                    subtitle: "Runs an independent virtual display so your physical phone stays dark & private";
+                    checked <=> virtual_display_mode;
                 }
 
                 ToggleRow {

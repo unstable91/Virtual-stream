@@ -56,6 +56,11 @@ pub struct LaunchOptions {
     pub bit_rate: u32,
     pub max_fps: u32,
     pub video_encoder: Option<String>,
+    /// When `package` is `None`:
+    /// - `true` (default): creates an isolated off-screen Virtual Display with Android's
+    ///   app-drawer launcher (`SecondaryDisplayLauncher`) so the physical phone stays OFF & LOCKED!
+    /// - `false`: mirrors the physical display 0 directly.
+    pub virtual_display: bool,
     pub audio: bool,
     pub flex_display: bool,
     pub always_on_top: bool,
@@ -301,10 +306,15 @@ async fn start_server_transport(
     sargs.audio = with_audio;
     sargs.cleanup = false;
 
-    if opts.package.is_some() {
-        sargs.flex_display = opts.flex_display;
+    if opts.package.is_some() || opts.virtual_display {
+        // Isolated off-screen virtual display: physical phone stays completely OFF, locked,
+        // and untouched while you open/switch/close any Android app on Windows!
+        sargs.new_display = Some((opts.width, opts.height, opts.dpi));
+        sargs.vd_system_decorations = true;
+        sargs.flex_display = opts.package.is_some() && opts.flex_display;
+        sargs.power_on = false;
     } else {
-        // Direct Phone Screen mirror mode: capture display 0 and wake the screen.
+        // Explicit physical screen mirror mode (display 0).
         sargs.new_display = None;
         sargs.flex_display = false;
         sargs.power_on = true;
@@ -514,7 +524,13 @@ async fn run_window_session_inner(
         .display_name
         .clone()
         .or_else(|| opts.package.clone())
-        .unwrap_or_else(|| "Phone Screen".to_string());
+        .unwrap_or_else(|| {
+            if opts.virtual_display {
+                "Virtual Phone".to_string()
+            } else {
+                "Phone Mirror".to_string()
+            }
+        });
     let base_title = format!("{friendly} — {} (UnstableVS)", transport.device_name);
 
     let relaunch_command = opts.package.as_ref().and_then(|pkg| {
