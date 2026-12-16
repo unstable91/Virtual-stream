@@ -285,28 +285,15 @@ async fn start_server_transport(
     }
     let mut video_stream = video_stream.ok_or_else(|| anyhow!("Failed to connect video socket"))?;
 
-    // Connect audio socket (if requested) and control socket in exact server accept() order.
-    let audio_stream = if with_audio {
-        let mut s = TcpStream::connect(&addr)
+    // Connect audio socket (if requested) and control socket in exact server accept() order
+    // BEFORE reading any metadata: DesktopConnection.open() blocks in accept() for all enabled
+    // sockets before Server starts writing device/codec metadata!
+    let raw_audio_stream = if with_audio {
+        let s = TcpStream::connect(&addr)
             .await
             .context("connect audio socket")?;
         let _ = s.set_nodelay(true);
-        let mut codec_buf = [0u8; 4];
-        s.read_exact(&mut codec_buf)
-            .await
-            .context("read audio codec id")?;
-        let codec = CodecId::from_be_bytes(codec_buf)?;
-        match codec {
-            CodecId::Disabled => {
-                warn!("Device disabled audio stream (capture unavailable); continuing video-only");
-                None
-            }
-            CodecId::ConfigError => {
-                warn!("Device reported audio config error; continuing video-only");
-                None
-            }
-            c => Some((c, s)),
-        }
+        Some(s)
     } else {
         None
     };
@@ -316,7 +303,7 @@ async fn start_server_transport(
         .context("connect control socket")?;
     let _ = control_stream.set_nodelay(true);
 
-    // Read 64-byte device name + 4-byte video codec id from the first (video) socket.
+    // Now that all sockets are accepted, read 64-byte device name + 4-byte video codec id.
     let mut name_buf = [0u8; DEVICE_NAME_FIELD_LEN];
     video_stream
         .read_exact(&mut name_buf)
@@ -335,6 +322,32 @@ async fn start_server_transport(
         shell_task.abort();
         bail!("Server aborted video stream ({video_codec:?})");
     }
+
+    // Read audio codec id (written by the server's audio thread after DesktopConnection.open()).
+    let audio_stream = if let Some(mut s) = raw_audio_stream {
+        let mut codec_buf = [0u8; 4];
+        match tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut codec_buf)).await {
+            Ok(Ok(_)) => match CodecId::from_be_bytes(codec_buf)? {
+                CodecId::Disabled => {
+                    warn!(
+                        "Device disabled audio stream (capture unavailable); continuing video-only"
+                    );
+                    None
+                }
+                CodecId::ConfigError => {
+                    warn!("Device reported audio config error; continuing video-only");
+                    None
+                }
+                c => Some((c, s)),
+            },
+            _ => {
+                warn!("Timed out reading audio header; continuing video-only");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     // Read initial 12-byte session header to get actual negotiated video dimensions.
     let mut hdr_buf = [0u8; 12];
