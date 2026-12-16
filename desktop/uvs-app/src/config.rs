@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub devices: Vec<KnownDevice>,
@@ -15,6 +15,32 @@ pub struct AppConfig {
     pub default_codec: String,
     #[serde(default = "default_bitrate")]
     pub default_bitrate: u32,
+    #[serde(default = "default_max_fps")]
+    pub max_fps: u32,
+    #[serde(default = "default_true")]
+    pub audio_enabled: bool,
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub turn_screen_off: bool,
+    #[serde(default)]
+    pub debug_hud: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            pinned_apps: Vec::new(),
+            default_codec: default_codec(),
+            default_bitrate: default_bitrate(),
+            max_fps: default_max_fps(),
+            audio_enabled: true,
+            always_on_top: false,
+            turn_screen_off: false,
+            debug_hud: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +56,14 @@ fn default_codec() -> String {
 
 fn default_bitrate() -> u32 {
     8_000_000
+}
+
+fn default_max_fps() -> u32 {
+    60
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl AppConfig {

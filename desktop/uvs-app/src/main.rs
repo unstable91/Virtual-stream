@@ -327,6 +327,7 @@ async fn run_cli_command(adb: AdbClient, command: Commands) -> Result<()> {
                 video_encoder,
                 audio: !no_audio,
                 flex_display: !no_flex,
+                always_on_top: false,
                 turn_screen_off,
                 debug_hud,
             };
@@ -351,6 +352,7 @@ async fn run_cli_command(adb: AdbClient, command: Commands) -> Result<()> {
                 video_encoder: None,
                 audio: !no_audio,
                 flex_display: false,
+                always_on_top: false,
                 turn_screen_off: false,
                 debug_hud,
             };
@@ -380,6 +382,7 @@ async fn run_cli_command(adb: AdbClient, command: Commands) -> Result<()> {
                 video_encoder,
                 audio: false,
                 flex_display: false,
+                always_on_top: false,
                 turn_screen_off: false,
                 debug_hud: false,
             };

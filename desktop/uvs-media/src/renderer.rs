@@ -103,6 +103,9 @@ struct Nv12Surface {
     srv_uv: ID3D11ShaderResourceView,
     tex_w: u32,
     tex_h: u32,
+    last_vid_w: u32,
+    last_vid_h: u32,
+    has_frame: bool,
 }
 
 pub struct VideoRenderer {
@@ -285,7 +288,8 @@ impl VideoRenderer {
         }
     }
 
-    /// Resize the swapchain buffers when the Win32 window changes size.
+    /// Resize the swapchain buffers when the Win32 window changes size, and immediately
+    /// re-present the last decoded frame from VRAM so maximize/restore never stretches or flickers.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), MediaError> {
         let w = width.max(1);
         let h = height.max(1);
@@ -296,7 +300,6 @@ impl VideoRenderer {
         self.win_h = h;
         if let RenderTarget::SwapChain { swapchain, rtv, .. } = &mut self.target {
             unsafe {
-                // Release backbuffer RTV before ResizeBuffers.
                 self.d3d.context.OMSetRenderTargets(None, None);
                 *rtv = None;
                 swapchain.ResizeBuffers(
@@ -309,7 +312,21 @@ impl VideoRenderer {
                 *rtv = Some(create_swapchain_rtv(&self.d3d, swapchain)?);
             }
         }
+        self.redraw_last()?;
         Ok(())
+    }
+
+    /// Re-render the most recent NV12 texture already residing in VRAM (zero decode cost).
+    pub fn redraw_last(&mut self) -> Result<(), MediaError> {
+        let Some(nv12) = &self.nv12 else {
+            return Ok(());
+        };
+        if !nv12.has_frame {
+            return Ok(());
+        }
+        let (vid_w, vid_h, tex_w, tex_h) =
+            (nv12.last_vid_w, nv12.last_vid_h, nv12.tex_w, nv12.tex_h);
+        self.draw_current_nv12(vid_w, vid_h, tex_w, tex_h)
     }
 
     pub fn stats(&self) -> RenderStats {
@@ -397,6 +414,27 @@ impl VideoRenderer {
             }
         };
 
+        if let Some(nv12) = self.nv12.as_mut() {
+            nv12.last_vid_w = vid_w;
+            nv12.last_vid_h = vid_h;
+            nv12.has_frame = true;
+        }
+        self.draw_current_nv12(vid_w, vid_h, tex_w, tex_h)?;
+
+        self.stats.frames_rendered += 1;
+        self.stats.last_render_us = t0.elapsed().as_micros() as u64;
+        self.stats.video_width = vid_w;
+        self.stats.video_height = vid_h;
+        Ok(())
+    }
+
+    fn draw_current_nv12(
+        &self,
+        vid_w: u32,
+        vid_h: u32,
+        tex_w: u32,
+        tex_h: u32,
+    ) -> Result<(), MediaError> {
         let nv12 = self.nv12.as_ref().unwrap();
         let params = ShaderParams {
             uv_max: [vid_w as f32 / tex_w as f32, vid_h as f32 / tex_h as f32],
@@ -457,21 +495,14 @@ impl VideoRenderer {
 
             self.d3d.context.Draw(3, 0);
 
-            // Unbind SRVs cleanly.
             self.d3d
                 .context
                 .PSSetShaderResources(0, Some(&[None, None]));
 
             if let RenderTarget::SwapChain { swapchain, .. } = &self.target {
-                // Present with interval 0 for minimum latency (flip-discard tears/updates immediately).
                 swapchain.Present(0, DXGI_PRESENT(0)).ok()?;
             }
         }
-
-        self.stats.frames_rendered += 1;
-        self.stats.last_render_us = t0.elapsed().as_micros() as u64;
-        self.stats.video_width = vid_w;
-        self.stats.video_height = vid_h;
         Ok(())
     }
 
@@ -586,6 +617,9 @@ impl VideoRenderer {
                 srv_uv,
                 tex_w: w,
                 tex_h: h,
+                last_vid_w: w,
+                last_vid_h: h,
+                has_frame: false,
             });
             Ok(())
         }

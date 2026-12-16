@@ -23,40 +23,105 @@ export struct AppRow {
     has_c3: bool,
 }
 
-component FilterPill inherits Rectangle {
+component SegBtn inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
     callback clicked();
 
     height: 28px;
-    min-width: 68px;
-    border-radius: 14px;
-    background: selected ? #2563EB : (ta.has-hover ? #282B36 : #1D1F27);
+    min-width: 58px;
+    border-radius: 7px;
+    background: selected ? #2563EB : (ta.has-hover ? #282C3A : #1C1E26);
     border-width: 1px;
-    border-color: selected ? #3B82F6 : #2D3140;
+    border-color: selected ? #3B82F6 : #2C303F;
 
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
-    Text {
-        text: root.label;
-        color: selected ? #FFFFFF : #B8C0D0;
-        font-size: 12px;
-        font-weight: selected ? 600 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            color: selected ? #FFFFFF : #B8C0D0;
+            font-size: 12px;
+            font-weight: selected ? 600 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
-component HeaderBtn inherits Rectangle {
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in-out property <bool> checked;
+    callback toggled(bool);
+
+    height: 46px;
+    border-radius: 10px;
+    background: #171921;
+    border-width: 1px;
+    border-color: #242836;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: #F3F4F6;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.subtitle;
+                color: #8E96A8;
+                font-size: 10px;
+            }
+        }
+
+        Rectangle {
+            width: 42px;
+            height: 22px;
+            y: 12px;
+            border-radius: 11px;
+            background: checked ? #2563EB : #2D3242;
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    checked = !checked;
+                    root.toggled(checked);
+                }
+            }
+
+            Rectangle {
+                x: checked ? 22px : 2px;
+                y: 2px;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: #FFFFFF;
+            }
+        }
+    }
+}
+
+component ActionBtn inherits Rectangle {
     in property <string> label;
     in property <bool> accent: false;
     callback clicked();
 
-    height: 30px;
-    min-width: 72px;
+    height: 32px;
+    min-width: 78px;
     border-radius: 8px;
     background: accent
         ? (ta.pressed ? #1D4ED8 : (ta.has-hover ? #3B82F6 : #2563EB))
@@ -70,13 +135,13 @@ component HeaderBtn inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
         Text {
             text: root.label;
             color: #F3F4F6;
             font-size: 12px;
-            font-weight: 500;
+            font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -89,7 +154,7 @@ component AppCard inherits Rectangle {
     callback launch(string);
     callback toggle_pin(string);
 
-    height: 106px;
+    height: 102px;
     border-radius: 12px;
     opacity: visible_item ? 1.0 : 0.0;
     background: !visible_item ? transparent
@@ -105,7 +170,7 @@ component AppCard inherits Rectangle {
     }
 
     if visible_item: VerticalLayout {
-        padding-top: 12px;
+        padding-top: 10px;
         padding-bottom: 8px;
         padding-left: 6px;
         padding-right: 6px;
@@ -115,15 +180,15 @@ component AppCard inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 48px;
-                height: 48px;
-                border-radius: 12px;
+                width: 44px;
+                height: 44px;
+                border-radius: 10px;
                 clip: true;
                 background: item.has_icon ? transparent : item.badge_color;
 
                 if item.has_icon: Image {
-                    width: 48px;
-                    height: 48px;
+                    width: 44px;
+                    height: 44px;
                     source: item.icon;
                     image-fit: contain;
                 }
@@ -131,7 +196,7 @@ component AppCard inherits Rectangle {
                 if !item.has_icon: Text {
                     text: item.initial;
                     color: #FFFFFF;
-                    font-size: 20px;
+                    font-size: 18px;
                     font-weight: 700;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -149,17 +214,15 @@ component AppCard inherits Rectangle {
         }
     }
 
-    // Active streaming indicator dot (top-left)
     if visible_item && item.active: Rectangle {
         x: 8px;
         y: 8px;
-        width: 8px;
-        height: 8px;
+        width: 7px;
+        height: 7px;
         border-radius: 4px;
         background: #22C55E;
     }
 
-    // Pin star button (top-right)
     if visible_item: Rectangle {
         x: parent.width - 24px;
         y: 5px;
@@ -185,12 +248,15 @@ component AppCard inherits Rectangle {
 }
 
 export component DockWindow inherits Window {
-    title: "UnstableVS — Android App Dock";
-    preferred-width: 472px;
-    preferred-height: 700px;
+    title: "UnstableVS — Settings";
+    preferred-width: 460px;
+    preferred-height: 600px;
     min-width: 420px;
-    min-height: 520px;
+    min-height: 500px;
     background: #111318;
+
+    // 0 = Settings, 1 = Pair Phone, 2 = Pop-out Apps
+    in-out property <int> active_tab: 0;
 
     in-out property <string> device_name: "Searching for phone...";
     in-out property <string> device_detail: "Connect USB or Wireless debugging";
@@ -199,36 +265,47 @@ export component DockWindow inherits Window {
     in-out property <string> status_text: "Ready";
     in-out property <int> active_windows: 0;
 
+    // Stream Settings
+    in-out property <int> codec_idx: 0;       // 0 = H.264, 1 = H.265
+    in-out property <int> bitrate_mbps: 8;    // 4, 8, 12, 16
+    in-out property <int> max_fps: 60;        // 30, 60
+    in-out property <bool> audio_enabled: true;
+    in-out property <bool> keep_phone_on_top: false;
+    in-out property <bool> turn_screen_off: false;
+    in-out property <bool> debug_hud: false;
+
+    // Pop-out Apps state
     in-out property <string> search_query: "";
-    in-out property <int> filter_mode: 0; // 0 = All, 1 = Pinned, 2 = User Apps
+    in-out property <int> filter_mode: 2; // 0 = All, 1 = Pinned, 2 = User Apps
     in-out property <[AppRow]> app_rows: [];
     in-out property <int> total_apps: 0;
 
-    // Inline Pairing Mode
-    in-out property <bool> show_pairing: false;
+    // Pairing state
     in-out property <image> qr_image;
     in-out property <bool> has_qr: false;
     in-out property <string> pairing_status: "Open Settings → Developer options → Wireless debugging → Pair device with QR code";
     in-out property <string> manual_endpoint: "";
     in-out property <string> manual_code: "";
 
+    callback tab_changed(int);
+    callback apply_settings();
+    callback always_on_top_changed(bool);
+    callback launch_phone_screen();
     callback search_changed(string);
     callback filter_changed(int);
     callback launch_app(string);
     callback toggle_pin(string);
-    callback launch_phone_screen();
     callback refresh_apps();
     callback start_qr_pairing();
-    callback cancel_pairing();
     callback manual_pair(string, string);
     callback close_all_windows();
-    callback hide_to_tray();
+    callback hide_window();
 
     VerticalLayout {
         padding: 14px;
         spacing: 10px;
 
-        // ── Top Header ───────────────────────────────────────────────
+        // ── Header ───────────────────────────────────────────────────
         HorizontalLayout {
             spacing: 8px;
             alignment: space-between;
@@ -250,7 +327,7 @@ export component DockWindow inherits Window {
                     Text {
                         text: device_connected ? device_name : "UnstableVS";
                         color: #F9FAFB;
-                        font-size: 17px;
+                        font-size: 16px;
                         font-weight: 700;
                     }
                 }
@@ -261,52 +338,191 @@ export component DockWindow inherits Window {
                 }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: end;
+            ActionBtn {
+                label: "Open Phone";
+                accent: device_connected;
+                clicked => { root.launch_phone_screen(); }
+            }
+        }
 
-                HeaderBtn {
-                    label: "Phone";
-                    accent: device_connected;
-                    clicked => { root.launch_phone_screen(); }
+        // ── Tab Bar ──────────────────────────────────────────────────
+        HorizontalLayout {
+            spacing: 6px;
+            SegBtn {
+                horizontal-stretch: 1;
+                label: "⚙ Settings";
+                selected: active_tab == 0;
+                clicked => {
+                    active_tab = 0;
+                    root.tab_changed(0);
                 }
-
-                HeaderBtn {
-                    label: show_pairing ? "Apps" : "Pair";
-                    clicked => {
-                        if show_pairing {
-                            root.cancel_pairing();
-                        } else {
-                            root.start_qr_pairing();
-                        }
-                    }
+            }
+            SegBtn {
+                horizontal-stretch: 1;
+                label: "Pair Phone";
+                selected: active_tab == 1;
+                clicked => {
+                    active_tab = 1;
+                    root.tab_changed(1);
+                    root.start_qr_pairing();
                 }
-
-                HeaderBtn {
-                    label: "↻";
-                    min-width: 34px;
-                    clicked => { root.refresh_apps(); }
+            }
+            SegBtn {
+                horizontal-stretch: 1;
+                label: "Pop-out Apps";
+                selected: active_tab == 2;
+                clicked => {
+                    active_tab = 2;
+                    root.tab_changed(2);
                 }
             }
         }
 
-        // ── Pairing View ─────────────────────────────────────────────
-        if show_pairing: Rectangle {
+        // ── TAB 0: Stream Settings ───────────────────────────────────
+        if active_tab == 0: ScrollView {
             vertical-stretch: 1;
-            border-radius: 14px;
+            VerticalLayout {
+                spacing: 8px;
+                padding-right: 4px;
+
+                // Video Codec
+                Rectangle {
+                    height: 46px;
+                    border-radius: 10px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: "Video Codec";
+                            color: #F3F4F6;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            SegBtn { label: "H.264"; selected: codec_idx == 0; clicked => { codec_idx = 0; } }
+                            SegBtn { label: "H.265"; selected: codec_idx == 1; clicked => { codec_idx = 1; } }
+                        }
+                    }
+                }
+
+                // Bitrate
+                Rectangle {
+                    height: 46px;
+                    border-radius: 10px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: "Quality (Bitrate)";
+                            color: #F3F4F6;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: end;
+                            SegBtn { min-width: 44px; label: "4M"; selected: bitrate_mbps == 4; clicked => { bitrate_mbps = 4; } }
+                            SegBtn { min-width: 44px; label: "8M"; selected: bitrate_mbps == 8; clicked => { bitrate_mbps = 8; } }
+                            SegBtn { min-width: 44px; label: "12M"; selected: bitrate_mbps == 12; clicked => { bitrate_mbps = 12; } }
+                            SegBtn { min-width: 44px; label: "16M"; selected: bitrate_mbps == 16; clicked => { bitrate_mbps = 16; } }
+                        }
+                    }
+                }
+
+                // Max FPS
+                Rectangle {
+                    height: 46px;
+                    border-radius: 10px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: "Frame Rate";
+                            color: #F3F4F6;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            SegBtn { label: "30 fps"; selected: max_fps == 30; clicked => { max_fps = 30; } }
+                            SegBtn { label: "60 fps"; selected: max_fps == 60; clicked => { max_fps = 60; } }
+                        }
+                    }
+                }
+
+                ToggleRow {
+                    title: "Phone Audio on PC Speakers";
+                    subtitle: "Stream Android Opus audio directly to Windows WASAPI";
+                    checked <=> audio_enabled;
+                }
+
+                ToggleRow {
+                    title: "Keep Window Always on Top";
+                    subtitle: "Float the phone window above other desktop apps";
+                    checked <=> keep_phone_on_top;
+                    toggled(v) => { root.always_on_top_changed(v); }
+                }
+
+                ToggleRow {
+                    title: "Turn Physical Phone Screen Off";
+                    subtitle: "Keep the phone display off while controlling it from Windows";
+                    checked <=> turn_screen_off;
+                }
+
+                ToggleRow {
+                    title: "Show FPS & Latency in Title Bar";
+                    subtitle: "Display live D3D11VA decode time, fps, and bitrate";
+                    checked <=> debug_hud;
+                }
+
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 8px;
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        label: "Apply & Restart Phone Stream";
+                        accent: true;
+                        clicked => { root.apply_settings(); }
+                    }
+                }
+            }
+        }
+
+        // ── TAB 1: Pair Phone ────────────────────────────────────────
+        if active_tab == 1: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
             background: #171921;
             border-width: 1px;
-            border-color: #272B3A;
+            border-color: #242836;
 
             VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
+                padding: 16px;
+                spacing: 10px;
                 alignment: center;
 
                 Text {
                     text: "Pair Android Phone (Wireless Debugging)";
                     color: #F9FAFB;
-                    font-size: 15px;
+                    font-size: 14px;
                     font-weight: 600;
                     horizontal-alignment: center;
                 }
@@ -314,7 +530,7 @@ export component DockWindow inherits Window {
                 Text {
                     text: pairing_status;
                     color: #9CA3AF;
-                    font-size: 12px;
+                    font-size: 11px;
                     wrap: word-wrap;
                     horizontal-alignment: center;
                 }
@@ -322,16 +538,16 @@ export component DockWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 212px;
-                        height: 212px;
-                        border-radius: 12px;
+                        width: 196px;
+                        height: 196px;
+                        border-radius: 10px;
                         background: #FFFFFF;
 
                         if has_qr: Image {
                             x: 10px;
                             y: 10px;
-                            width: 192px;
-                            height: 192px;
+                            width: 176px;
+                            height: 176px;
                             source: qr_image;
                             image-fit: contain;
                             image-rendering: pixelated;
@@ -339,22 +555,10 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                Rectangle {
-                    height: 1px;
-                    background: #272B3A;
-                }
-
-                Text {
-                    text: "Or pair manually with 6-digit code:";
-                    color: #9CA3AF;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                }
-
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 6px;
                     LineEdit {
-                        placeholder-text: "IP:PORT (e.g. 192.168.1.42:37123)";
+                        placeholder-text: "IP:PORT";
                         text <=> manual_endpoint;
                         horizontal-stretch: 2;
                     }
@@ -363,15 +567,16 @@ export component DockWindow inherits Window {
                         text <=> manual_code;
                         horizontal-stretch: 1;
                     }
-                    HeaderBtn {
+                    ActionBtn {
                         label: "Pair";
                         accent: true;
+                        min-width: 60px;
                         clicked => { root.manual_pair(manual_endpoint, manual_code); }
                     }
                 }
 
                 Text {
-                    text: "realme UI / ColorOS tip: Enable 'Disable permission monitoring' in Developer options so desktop clicks & typing work.";
+                    text: "realme UI / ColorOS: turn on 'Disable permission monitoring' in Developer options.";
                     color: #FBBF24;
                     font-size: 11px;
                     wrap: word-wrap;
@@ -380,93 +585,47 @@ export component DockWindow inherits Window {
             }
         }
 
-        // ── Main App Launcher View ───────────────────────────────────
-        if !show_pairing: VerticalLayout {
+        // ── TAB 2: Optional Pop-out Individual Apps ──────────────────
+        if active_tab == 2: VerticalLayout {
             vertical-stretch: 1;
-            spacing: 10px;
+            spacing: 8px;
 
-            // Search box
-            LineEdit {
-                placeholder-text: "Search Android apps... (click any app to open its window)";
-                text <=> search_query;
-                edited(val) => { root.search_changed(val); }
+            HorizontalLayout {
+                spacing: 6px;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Search app to pop out in its own window...";
+                    text <=> search_query;
+                    edited(val) => { root.search_changed(val); }
+                }
+                ActionBtn {
+                    label: "↻";
+                    min-width: 34px;
+                    clicked => { root.refresh_apps(); }
+                }
             }
 
-            // Filter pills
             HorizontalLayout {
-                spacing: 8px;
-                FilterPill {
-                    label: "User Apps";
-                    selected: filter_mode == 2;
-                    clicked => { root.filter_changed(2); }
-                }
-                FilterPill {
-                    label: "Pinned";
-                    selected: filter_mode == 1;
-                    clicked => { root.filter_changed(1); }
-                }
-                FilterPill {
-                    label: "All (" + total_apps + ")";
-                    selected: filter_mode == 0;
-                    clicked => { root.filter_changed(0); }
-                }
+                spacing: 6px;
+                SegBtn { label: "User Apps"; selected: filter_mode == 2; clicked => { root.filter_changed(2); } }
+                SegBtn { label: "Pinned"; selected: filter_mode == 1; clicked => { root.filter_changed(1); } }
+                SegBtn { label: "All (" + total_apps + ")"; selected: filter_mode == 0; clicked => { root.filter_changed(0); } }
                 Rectangle { horizontal-stretch: 1; }
                 if loading_apps: Text {
-                    text: "Syncing icons...";
+                    text: "Syncing...";
                     color: #60A5FA;
                     font-size: 11px;
                     vertical-alignment: center;
                 }
             }
 
-            // Empty / disconnected state
-            if !device_connected && total_apps == 0: Rectangle {
-                vertical-stretch: 1;
-                border-radius: 14px;
-                background: #171921;
-                border-width: 1px;
-                border-color: #272B3A;
-
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: 12px;
-                    alignment: center;
-
-                    Text {
-                        text: "No Android phone connected yet";
-                        color: #F3F4F6;
-                        font-size: 15px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "Plug in via USB with USB Debugging enabled, or click Pair to connect over Wi-Fi.";
-                        color: #9CA3AF;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        HeaderBtn {
-                            label: "Pair Wireless Phone";
-                            accent: true;
-                            min-width: 150px;
-                            clicked => { root.start_qr_pairing(); }
-                        }
-                    }
-                }
-            }
-
-            // Scrollable 4-column App Icon Grid
-            if device_connected || total_apps > 0: ScrollView {
+            ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
-                    padding: 4px;
-                    spacing: 8px;
-
+                    padding: 2px;
+                    spacing: 6px;
                     for row in app_rows: HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         AppCard {
                             horizontal-stretch: 1;
                             item: row.c0;
@@ -500,9 +659,9 @@ export component DockWindow inherits Window {
             }
         }
 
-        // ── Bottom Status Bar ────────────────────────────────────────
+        // ── Bottom Bar ───────────────────────────────────────────────
         Rectangle {
-            height: 32px;
+            height: 30px;
             border-radius: 8px;
             background: #171921;
             border-width: 1px;
@@ -515,9 +674,7 @@ export component DockWindow inherits Window {
                 alignment: space-between;
 
                 Text {
-                    text: active_windows > 0
-                        ? (active_windows + " window(s) streaming • " + status_text)
-                        : status_text;
+                    text: status_text;
                     color: #9CA3AF;
                     font-size: 11px;
                     vertical-alignment: center;
@@ -525,9 +682,9 @@ export component DockWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     if active_windows > 0: TouchArea {
-                        width: 64px;
+                        width: 62px;
                         mouse-cursor: pointer;
                         clicked => { root.close_all_windows(); }
                         Text {
@@ -540,11 +697,11 @@ export component DockWindow inherits Window {
                         }
                     }
                     TouchArea {
-                        width: 58px;
+                        width: 44px;
                         mouse-cursor: pointer;
-                        clicked => { root.hide_to_tray(); }
+                        clicked => { root.hide_window(); }
                         Text {
-                            text: "To Tray";
+                            text: "Hide";
                             color: #60A5FA;
                             font-size: 11px;
                             font-weight: 500;

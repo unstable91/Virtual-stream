@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -24,6 +24,7 @@ use uvs_proto::device_msg::parse_device_msg;
 use uvs_proto::media::{CodecId, DEVICE_NAME_FIELD_LEN, FrameHeader, parse_device_name};
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg, align16};
 use uvs_proto::{ControlMsg, DeviceMsg, socket_name};
+use uvs_win::window::unpack_size;
 use uvs_win::{WindowConfig, WindowEvent, WindowHandle, WindowManager};
 
 const REMOTE_SERVER_PATH: &str = "/data/local/tmp/uvs-server.jar";
@@ -57,6 +58,7 @@ pub struct LaunchOptions {
     pub video_encoder: Option<String>,
     pub audio: bool,
     pub flex_display: bool,
+    pub always_on_top: bool,
     pub turn_screen_off: bool,
     pub debug_hud: bool,
 }
@@ -76,6 +78,7 @@ pub struct SessionHost {
     pub win_mgr: Arc<WindowManager>,
     audio_claimed: Arc<AtomicBool>,
     active: Mutex<HashMap<String, Arc<WindowHandle>>>,
+    settings_tx: Mutex<Option<Sender<()>>>,
 }
 
 impl SessionHost {
@@ -87,11 +90,39 @@ impl SessionHost {
             win_mgr,
             audio_claimed: Arc::new(AtomicBool::new(false)),
             active: Mutex::new(HashMap::new()),
+            settings_tx: Mutex::new(None),
         }))
+    }
+
+    pub fn set_settings_callback(&self, tx: Sender<()>) {
+        *self.settings_tx.lock() = Some(tx);
+    }
+
+    pub fn notify_open_settings(&self) {
+        if let Some(tx) = self.settings_tx.lock().as_ref() {
+            let _ = tx.send(());
+        }
     }
 
     pub fn active_keys(&self) -> Vec<String> {
         self.active.lock().keys().cloned().collect()
+    }
+
+    pub fn is_active(&self, key: &str) -> bool {
+        self.active.lock().contains_key(key)
+    }
+
+    pub fn set_always_on_top(&self, topmost: bool) {
+        let handles: Vec<Arc<WindowHandle>> = self.active.lock().values().cloned().collect();
+        for h in handles {
+            h.set_always_on_top(topmost);
+        }
+    }
+
+    pub fn close_key(&self, key: &str) {
+        if let Some(h) = self.active.lock().remove(key) {
+            h.close();
+        }
     }
 
     pub fn close_all(&self) {
@@ -434,10 +465,7 @@ enum RenderMsg {
         decode_us: u64,
         bytes: usize,
     },
-    Resize {
-        width: u32,
-        height: u32,
-    },
+    Resize,
     Stop,
 }
 
@@ -504,6 +532,7 @@ async fn run_window_session_inner(
         video_width: transport.initial_width,
         video_height: transport.initial_height,
         flex_display: opts.package.is_some() && opts.flex_display,
+        always_on_top: opts.always_on_top,
     })?);
     host.active
         .lock()
@@ -533,6 +562,7 @@ async fn run_window_session_inner(
     let hud_enabled = opts.debug_hud;
     let hud_base_title = base_title.clone();
     let init_size = win.initial_client_size;
+    let canvas_size = win.canvas_size.clone();
     let hwnd = win.hwnd;
     let d3d_render = host.d3d.clone();
     let render_thread = std::thread::Builder::new()
@@ -543,6 +573,7 @@ async fn run_window_session_inner(
                 hwnd,
                 init_size.0,
                 init_size.1,
+                canvas_size,
                 render_rx,
                 render_win,
                 hud_enabled,
@@ -620,8 +651,11 @@ async fn run_window_session_inner(
                 ev = ui_rx.recv() => {
                     match ev {
                         None | Some(WindowEvent::Closed) => break true,
-                        Some(WindowEvent::Resized { width, height }) => {
-                            let _ = render_tx.try_send(RenderMsg::Resize { width, height });
+                        Some(WindowEvent::Resized { .. }) => {
+                            let _ = render_tx.try_send(RenderMsg::Resize);
+                        }
+                        Some(WindowEvent::OpenSettings) => {
+                            host.notify_open_settings();
                         }
                         Some(WindowEvent::FlexResize { width, height }) => {
                             let bytes = ControlMsg::ResizeDisplay { width, height }.to_bytes();
@@ -662,8 +696,8 @@ async fn run_window_session_inner(
                     WindowEvent::Closed => {
                         closed_flag.store(true, Ordering::SeqCst);
                     }
-                    WindowEvent::Resized { width, height } => {
-                        let _ = render_tx.try_send(RenderMsg::Resize { width, height });
+                    WindowEvent::Resized { .. } => {
+                        let _ = render_tx.try_send(RenderMsg::Resize);
                     }
                     _ => {}
                 }
@@ -765,6 +799,7 @@ fn run_render_loop(
     hwnd: isize,
     init_w: u32,
     init_h: u32,
+    canvas_size: Arc<AtomicU64>,
     rx: Receiver<RenderMsg>,
     win: Arc<WindowHandle>,
     hud_enabled: bool,
@@ -778,17 +813,29 @@ fn run_render_loop(
         }
     };
 
+    let mut cur_w = init_w;
+    let mut cur_h = init_h;
     let mut last_hud = Instant::now();
     let mut frames_in_window = 0u64;
     let mut bytes_in_window = 0usize;
 
+    let sync_size = |renderer: &mut VideoRenderer, cur_w: &mut u32, cur_h: &mut u32| {
+        let (lw, lh) = unpack_size(canvas_size.load(Ordering::SeqCst));
+        if lw > 0 && lh > 0 && (lw != *cur_w || lh != *cur_h) {
+            if let Err(e) = renderer.resize(lw, lh) {
+                warn!(error = %e, "Swapchain resize failed");
+            } else {
+                *cur_w = lw;
+                *cur_h = lh;
+            }
+        }
+    };
+
     while let Ok(msg) = rx.recv() {
         match msg {
             RenderMsg::Stop => break,
-            RenderMsg::Resize { width, height } => {
-                if let Err(e) = renderer.resize(width, height) {
-                    warn!(error = %e, "Swapchain resize failed");
-                }
+            RenderMsg::Resize => {
+                sync_size(&mut renderer, &mut cur_w, &mut cur_h);
             }
             RenderMsg::Frame {
                 frame,
@@ -796,6 +843,7 @@ fn run_render_loop(
                 decode_us,
                 bytes,
             } => {
+                sync_size(&mut renderer, &mut cur_w, &mut cur_h);
                 let hw_tag = match &frame {
                     DecodedFrame::D3D11 { .. } => "D3D11VA",
                     DecodedFrame::SoftwareNv12 { .. } => "SW",

@@ -1,6 +1,8 @@
-//! Dedicated Win32 window thread managing all native Android app windows,
-//! each with a dedicated DXGI video child canvas, a sleek dark bottom navigation bar
-//! (Back, Home, Recents, Rotate, Screen Off), gesture support, and Windows 11 taskbar pinning.
+//! Dedicated Win32 window thread managing native Android streaming windows:
+//! - Dedicated DXGI video canvas child window with lossless AtomicU64 resize tracking
+//!   (fixes maximize/minimize/restore disorientation completely)
+//! - Compact dark bottom navigation bar: smaller Back/Home/Recents + Rotate, Screen Off, Settings (⚙)
+//! - Swipe-up gesture, mouse side buttons, keyboard shortcuts, dark Win11 titlebar, taskbar pinning.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -40,15 +42,16 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTSIZE,
-    LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow, PostQuitMessage, PostThreadMessageW,
-    RegisterClassExW, SPI_GETWORKAREA, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer,
+    LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow, PostQuitMessage,
+    PostThreadMessageW, RegisterClassExW, SIZE_MINIMIZED, SPI_GETWORKAREA, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN,
+    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -61,8 +64,9 @@ use crate::input::{
 const WM_UVS_WAKE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const RESIZE_TIMER_ID: usize = 1;
-const RESIZE_DEBOUNCE_MS: u32 = 150;
-const NAV_BAR_DIP: i32 = 44;
+const RESIZE_DEBOUNCE_MS: u32 = 180;
+/// Compact slim bottom navigation bar height in DIPs.
+const NAV_BAR_DIP: i32 = 34;
 
 // Windows Shell AppUserModel property keys ({9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3})
 const AUMID_FMTID: windows::core::GUID =
@@ -84,37 +88,42 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     pid: 5,
 };
 
+pub fn pack_size(w: u32, h: u32) -> u64 {
+    ((w as u64) << 32) | (h as u64)
+}
+
+pub fn unpack_size(v: u64) -> (u32, u32) {
+    ((v >> 32) as u32, (v & 0xffff_ffff) as u32)
+}
+
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
     pub title: String,
-    /// Per-app AppUserModelID (`UnstableVS.App.<package>`) for separate taskbar buttons.
     pub aumid: String,
-    /// Optional taskbar pin relaunch command (`"C:\...\unstablevs.exe" launch <pkg>`).
     pub relaunch_command: Option<String>,
-    /// Friendly display name when pinned to taskbar (e.g. "WhatsApp").
     pub relaunch_display_name: Option<String>,
-    /// Optional `.ico` path for the window title bar and taskbar pin icon.
     pub icon_path: Option<PathBuf>,
-    /// Initial virtual display dimensions.
     pub video_width: u32,
     pub video_height: u32,
-    /// Whether dragging the window border should request `ResizeDisplay` from the server.
     pub flex_display: bool,
+    pub always_on_top: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum WindowEvent {
     Control(ControlMsg),
-    /// Video canvas resized (renderer should call `ResizeBuffers`).
+    /// Video canvas resized (renderer reads latest dimensions from `canvas_size` atomic).
     Resized {
         width: u32,
         height: u32,
     },
-    /// Debounced flex-display resize request (aligned to 16px for MediaTek).
+    /// Debounced flex-display resize request (only when `flex_display` is explicitly enabled).
     FlexResize {
         width: u16,
         height: u16,
     },
+    /// User clicked the small Settings (⚙) icon in the navigation bar.
+    OpenSettings,
     Closed,
 }
 
@@ -125,21 +134,23 @@ enum NavButton {
     Recents,
     Rotate,
     ScreenPower,
+    Settings,
 }
 
-const NAV_BUTTONS: [NavButton; 5] = [
+const NAV_BUTTONS: [NavButton; 6] = [
     NavButton::Back,
     NavButton::Home,
     NavButton::Recents,
     NavButton::Rotate,
     NavButton::ScreenPower,
+    NavButton::Settings,
 ];
 
 impl NavButton {
     fn label(self, screen_off: bool) -> &'static str {
         match self {
-            Self::Back => "◀",
-            Self::Home => "●",
+            Self::Back => "◁",
+            Self::Home => "○",
             Self::Recents => "▢",
             Self::Rotate => "↻",
             Self::ScreenPower => {
@@ -149,6 +160,7 @@ impl NavButton {
                     "☾"
                 }
             }
+            Self::Settings => "⚙",
         }
     }
 }
@@ -157,6 +169,7 @@ enum WindowCmd {
     Create {
         id: u64,
         cfg: WindowConfig,
+        canvas_size: Arc<AtomicU64>,
         event_tx: Sender<WindowEvent>,
         reply: Sender<Result<(isize, u32, u32), WinError>>,
     },
@@ -169,6 +182,10 @@ enum WindowCmd {
         width: u32,
         height: u32,
     },
+    SetAlwaysOnTop {
+        id: u64,
+        topmost: bool,
+    },
     Close {
         id: u64,
     },
@@ -179,19 +196,18 @@ struct PerWindowState {
     id: u64,
     parent_hwnd: HWND,
     video_hwnd: HWND,
+    canvas_size: Arc<AtomicU64>,
     event_tx: Sender<WindowEvent>,
-    /// Outer client area width/height (includes nav bar).
     outer_w: u32,
     outer_h: u32,
-    /// Video canvas child width/height (excludes nav bar).
     canvas_w: u32,
     canvas_h: u32,
     nav_h: i32,
+    dpi: i32,
     vid_w: u32,
     vid_h: u32,
     flex_display: bool,
     left_down: bool,
-    /// Track start of bottom-edge swipe-up gesture (`Some((start_x, start_y))`).
     bottom_swipe_start: Option<(i32, i32)>,
     bottom_swipe_fired: bool,
     clip_seq: u64,
@@ -212,28 +228,49 @@ impl PerWindowState {
         }
     }
 
-    fn button_rects(&self) -> [RECT; 5] {
+    /// Compact layout: 3 smaller nav buttons (Back, Home, Recents) centered,
+    /// and 3 compact utility icons (Rotate, Screen Off, Settings) neatly aligned on the right.
+    fn button_rects(&self) -> [RECT; 6] {
         let bar = self.nav_bar_rect();
         let bar_w = (bar.right - bar.left).max(1);
-        let pad_y = 6.min((self.nav_h - 4).max(2) / 2);
-        let max_btn_w = 64;
-        let gap = 6;
-        let count = NAV_BUTTONS.len() as i32;
-        let btn_w = ((bar_w - gap * (count + 1)) / count).clamp(32, max_btn_w);
-        let total_w = count * btn_w + (count - 1) * gap;
-        let start_x = bar.left + (bar_w - total_w) / 2;
+        let scale = |dip: i32| (dip * self.dpi) / 96;
 
-        let mut rects = [RECT::default(); 5];
-        for (i, slot) in rects.iter_mut().enumerate() {
-            let x = start_x + (i as i32) * (btn_w + gap);
-            *slot = RECT {
-                left: x,
-                top: bar.top + pad_y,
-                right: x + btn_w,
-                bottom: bar.bottom - pad_y,
-            };
-        }
-        rects
+        let pad_y = scale(4).max(2);
+        let top = bar.top + pad_y;
+        let bottom = (bar.bottom - pad_y).max(top + 8);
+
+        let nav_w = scale(34).max(24);
+        let nav_gap = scale(6).max(3);
+        let util_w = scale(26).max(20);
+        let util_gap = scale(3).max(2);
+        let margin_r = scale(8).max(4);
+
+        // Right utility cluster: Rotate [3], ScreenPower [4], Settings [5]
+        let util_total = 3 * util_w + 2 * util_gap;
+        let util_start_x = (bar.right - margin_r - util_total).max(bar.left);
+
+        // Center nav cluster: Back [0], Home [1], Recents [2]
+        // Keep clear of the right utility cluster on very narrow windows.
+        let nav_total = 3 * nav_w + 2 * nav_gap;
+        let ideal_nav_x = bar.left + (bar_w - nav_total) / 2;
+        let max_nav_x = (util_start_x - scale(8) - nav_total).max(bar.left + scale(6));
+        let nav_start_x = ideal_nav_x.min(max_nav_x).max(bar.left + scale(4));
+
+        let mk = |x: i32, w: i32| RECT {
+            left: x,
+            top,
+            right: x + w,
+            bottom,
+        };
+
+        [
+            mk(nav_start_x, nav_w),
+            mk(nav_start_x + nav_w + nav_gap, nav_w),
+            mk(nav_start_x + 2 * (nav_w + nav_gap), nav_w),
+            mk(util_start_x, util_w),
+            mk(util_start_x + util_w + util_gap, util_w),
+            mk(util_start_x + 2 * (util_w + util_gap), util_w),
+        ]
     }
 
     fn hit_test_nav(&self, x: i32, y: i32) -> Option<usize> {
@@ -244,6 +281,45 @@ impl PerWindowState {
             }
         }
         None
+    }
+
+    fn sync_layout_from_client(&mut self) {
+        let mut rc = RECT::default();
+        if unsafe { GetClientRect(self.parent_hwnd, &mut rc) }.is_err() {
+            return;
+        }
+        let w = (rc.right - rc.left) as u32;
+        let h = (rc.bottom - rc.top) as u32;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(self.parent_hwnd) }.max(96) as i32;
+        self.dpi = dpi;
+        self.nav_h = (NAV_BAR_DIP * dpi) / 96;
+        self.outer_w = w;
+        self.outer_h = h;
+        self.canvas_w = w;
+        self.canvas_h = h.saturating_sub(self.nav_h as u32).max(1);
+        self.canvas_size
+            .store(pack_size(self.canvas_w, self.canvas_h), Ordering::SeqCst);
+
+        unsafe {
+            let _ = MoveWindow(
+                self.video_hwnd,
+                0,
+                0,
+                self.canvas_w as i32,
+                self.canvas_h as i32,
+                true,
+            );
+            let bar = self.nav_bar_rect();
+            let _ = InvalidateRect(Some(self.parent_hwnd), Some(&bar), false);
+        }
+
+        let _ = self.event_tx.send(WindowEvent::Resized {
+            width: self.canvas_w,
+            height: self.canvas_h,
+        });
     }
 
     fn trigger_nav(&mut self, btn: NavButton) {
@@ -313,6 +389,9 @@ impl PerWindowState {
                     let _ = InvalidateRect(Some(self.parent_hwnd), Some(&bar), false);
                 }
             }
+            NavButton::Settings => {
+                let _ = self.event_tx.send(WindowEvent::OpenSettings);
+            }
         }
     }
 }
@@ -323,9 +402,11 @@ struct ThreadRegistry {
 
 pub struct WindowHandle {
     id: u64,
-    /// `HWND` of the video canvas child window (pass this to `VideoRenderer::for_hwnd`).
+    /// `HWND` of the video canvas child window (bind DXGI swapchain here).
     pub hwnd: isize,
     pub initial_client_size: (u32, u32),
+    /// Always holds the latest non-minimized `(width << 32) | height` of the video canvas.
+    pub canvas_size: Arc<AtomicU64>,
     pub events: Receiver<WindowEvent>,
     mgr_cmd_tx: Sender<WindowCmd>,
     mgr_tid: u32,
@@ -353,6 +434,16 @@ impl WindowHandle {
         }
     }
 
+    pub fn set_always_on_top(&self, topmost: bool) {
+        let _ = self.mgr_cmd_tx.send(WindowCmd::SetAlwaysOnTop {
+            id: self.id,
+            topmost,
+        });
+        unsafe {
+            let _ = PostThreadMessageW(self.mgr_tid, WM_UVS_WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+
     pub fn close(&self) {
         let _ = self.mgr_cmd_tx.send(WindowCmd::Close { id: self.id });
         unsafe {
@@ -369,7 +460,6 @@ pub struct WindowManager {
 }
 
 impl WindowManager {
-    /// Start the dedicated Win32 GUI message-pump thread.
     pub fn spawn() -> Result<Arc<Self>, WinError> {
         let (cmd_tx, cmd_rx) = unbounded::<WindowCmd>();
         let (ready_tx, ready_rx) = unbounded::<Result<u32, WinError>>();
@@ -393,11 +483,13 @@ impl WindowManager {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (event_tx, event_rx) = unbounded();
         let (reply_tx, reply_rx) = unbounded();
+        let canvas_size = Arc::new(AtomicU64::new(pack_size(1, 1)));
 
         self.cmd_tx
             .send(WindowCmd::Create {
                 id,
                 cfg,
+                canvas_size: canvas_size.clone(),
                 event_tx,
                 reply: reply_tx,
             })
@@ -412,6 +504,7 @@ impl WindowManager {
             id,
             hwnd,
             initial_client_size: (w, h),
+            canvas_size,
             events: event_rx,
             mgr_cmd_tx: self.cmd_tx.clone(),
             mgr_tid: self.thread_id,
@@ -522,11 +615,20 @@ unsafe fn handle_cmd(
         WindowCmd::Create {
             id,
             cfg,
+            canvas_size,
             event_tx,
             reply,
         } => {
             let res = unsafe {
-                create_native_window(id, &cfg, event_tx, hinstance, parent_class, video_class)
+                create_native_window(
+                    id,
+                    &cfg,
+                    canvas_size,
+                    event_tx,
+                    hinstance,
+                    parent_class,
+                    video_class,
+                )
             };
             match res {
                 Ok((parent_hwnd, video_hwnd, w, h)) => {
@@ -554,6 +656,26 @@ unsafe fn handle_cmd(
                 }
             }
         }
+        WindowCmd::SetAlwaysOnTop { id, topmost } => {
+            if let Some(&hwnd) = reg.hwnds.get(&id) {
+                let z = if topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(z),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    )
+                };
+            }
+        }
         WindowCmd::Close { id } => {
             if let Some(hwnd) = reg.hwnds.remove(&id) {
                 let _ = unsafe { DestroyWindow(hwnd) };
@@ -569,6 +691,7 @@ unsafe fn handle_cmd(
 unsafe fn create_native_window(
     id: u64,
     cfg: &WindowConfig,
+    canvas_size: Arc<AtomicU64>,
     event_tx: Sender<WindowEvent>,
     hinstance: windows::Win32::Foundation::HINSTANCE,
     parent_class: PCWSTR,
@@ -591,9 +714,8 @@ unsafe fn create_native_window(
         work_w,
         work_h.saturating_sub(NAV_BAR_DIP as u32 + 40),
     );
-    let nav_h = NAV_BAR_DIP;
     let outer_w = canvas_w;
-    let outer_h = canvas_h + nav_h as u32;
+    let outer_h = canvas_h + NAV_BAR_DIP as u32;
 
     let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
     let ex_style = WS_EX_APPWINDOW;
@@ -624,7 +746,6 @@ unsafe fn create_native_window(
     }
     .map_err(|e| WinError::Win32(e.to_string()))?;
 
-    // Windows 11 dark title bar.
     let dark: i32 = 1;
     let _ = unsafe {
         DwmSetWindowAttribute(
@@ -635,7 +756,20 @@ unsafe fn create_native_window(
         )
     };
 
-    // Scale nav bar by actual monitor DPI.
+    if cfg.always_on_top {
+        let _ = unsafe {
+            SetWindowPos(
+                parent_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+    }
+
     let dpi = unsafe { GetDpiForWindow(parent_hwnd) }.max(96) as i32;
     let scaled_nav_h = (NAV_BAR_DIP * dpi) / 96;
     let mut actual = RECT::default();
@@ -644,6 +778,7 @@ unsafe fn create_native_window(
     let ah = (actual.bottom - actual.top).max(1) as u32;
     let cw = aw;
     let ch = ah.saturating_sub(scaled_nav_h as u32).max(1);
+    canvas_size.store(pack_size(cw, ch), Ordering::SeqCst);
 
     let video_hwnd = unsafe {
         CreateWindowExW(
@@ -666,7 +801,8 @@ unsafe fn create_native_window(
         WinError::Win32(e.to_string())
     })?;
 
-    let font_h = -((18 * dpi) / 96);
+    // Smaller, crisper symbol font (~13 DIPs) for sleek nav & utility icons.
+    let font_h = -((13 * dpi) / 96);
     let nav_font = unsafe {
         CreateFontW(
             font_h,
@@ -690,12 +826,14 @@ unsafe fn create_native_window(
         id,
         parent_hwnd,
         video_hwnd,
+        canvas_size,
         event_tx,
         outer_w: aw,
         outer_h: ah,
         canvas_w: cw,
         canvas_h: ch,
         nav_h: scaled_nav_h,
+        dpi,
         vid_w: cfg.video_width.max(1),
         vid_h: cfg.video_height.max(1),
         flex_display: cfg.flex_display,
@@ -812,13 +950,13 @@ unsafe fn paint_nav_bar(hwnd: HWND, st: &PerWindowState) {
     let bar = st.nav_bar_rect();
 
     unsafe {
-        // Dark surface background (#16161A)
-        let bg = CreateSolidBrush(COLORREF(0x001A_1616));
+        // Dark surface (#141418)
+        let bg = CreateSolidBrush(COLORREF(0x0018_1414));
         let _ = FillRect(hdc, &bar, bg);
         let _ = DeleteObject(bg.into());
 
-        // Subtle 1px top separator (#2A2A32)
-        let sep_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0032_2A2A));
+        // Subtle 1px top separator (#26262E)
+        let sep_pen = CreatePen(PS_SOLID, 1, COLORREF(0x002E_2626));
         let old_pen = SelectObject(hdc, sep_pen.into());
         let _ = MoveToEx(hdc, bar.left, bar.top, None);
         let _ = LineTo(hdc, bar.right, bar.top);
@@ -835,11 +973,11 @@ unsafe fn paint_nav_bar(hwnd: HWND, st: &PerWindowState) {
             let is_active = *btn == NavButton::ScreenPower && st.phone_screen_off;
 
             let fill_col = if is_pressed {
-                Some(COLORREF(0x0052_4236))
+                Some(COLORREF(0x0048_3A30))
             } else if is_active {
-                Some(COLORREF(0x0090_5222)) // accent blue when phone screen is off
+                Some(COLORREF(0x0090_5222))
             } else if is_hovered {
-                Some(COLORREF(0x0032_2C28))
+                Some(COLORREF(0x002E_2824))
             } else {
                 None
             };
@@ -849,7 +987,7 @@ unsafe fn paint_nav_bar(hwnd: HWND, st: &PerWindowState) {
                 let pen = CreatePen(PS_SOLID, 1, col);
                 let ob = SelectObject(hdc, br.into());
                 let op = SelectObject(hdc, pen.into());
-                let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 10, 10);
+                let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 8, 8);
                 SelectObject(hdc, ob);
                 SelectObject(hdc, op);
                 let _ = DeleteObject(br.into());
@@ -858,8 +996,10 @@ unsafe fn paint_nav_bar(hwnd: HWND, st: &PerWindowState) {
 
             let text_col = if is_active || is_hovered || is_pressed {
                 COLORREF(0x00FF_FFFF)
+            } else if *btn == NavButton::Settings {
+                COLORREF(0x00D8_B47A) // subtle warm highlight for Settings icon
             } else {
-                COLORREF(0x00C8_C4C0)
+                COLORREF(0x00B8_B4B0)
             };
             SetTextColor(hdc, text_col);
             let mut r = *rect;
@@ -877,8 +1017,6 @@ unsafe fn paint_nav_bar(hwnd: HWND, st: &PerWindowState) {
     }
 }
 
-/// Parent window: hosts the video canvas child, renders & handles the bottom nav bar,
-/// and receives keyboard focus/shortcuts.
 unsafe extern "system" fn parent_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -898,35 +1036,26 @@ unsafe extern "system" fn parent_wnd_proc(
             LRESULT(0)
         }
         WM_SIZE => {
+            // Completely ignore minimize so the swapchain & layout never get zeroed or scrambled.
+            if wparam.0 == SIZE_MINIMIZED as usize {
+                let _ = unsafe { KillTimer(Some(hwnd), RESIZE_TIMER_ID) };
+                return LRESULT(0);
+            }
             let w = (lparam.0 & 0xffff) as u32;
             let h = ((lparam.0 >> 16) & 0xffff) as u32;
             if w > 0 && h > 0 {
-                st.outer_w = w;
-                st.outer_h = h;
-                st.canvas_w = w;
-                st.canvas_h = h.saturating_sub(st.nav_h as u32).max(1);
-                unsafe {
-                    let _ = MoveWindow(
-                        st.video_hwnd,
-                        0,
-                        0,
-                        st.canvas_w as i32,
-                        st.canvas_h as i32,
-                        true,
-                    );
-                    let bar = st.nav_bar_rect();
-                    let _ = InvalidateRect(Some(hwnd), Some(&bar), false);
-                }
-                let _ = st.event_tx.send(WindowEvent::Resized {
-                    width: st.canvas_w,
-                    height: st.canvas_h,
-                });
+                st.sync_layout_from_client();
                 if st.flex_display {
                     unsafe {
                         SetTimer(Some(hwnd), RESIZE_TIMER_ID, RESIZE_DEBOUNCE_MS, None);
                     }
                 }
             }
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            // Guarantee exact client geometry sync after a drag-resize or aero-snap ends.
+            st.sync_layout_from_client();
             LRESULT(0)
         }
         WM_TIMER => {
@@ -1037,7 +1166,6 @@ unsafe extern "system" fn parent_wnd_proc(
     }
 }
 
-/// Child video canvas: DXGI swapchain presents here; receives all pointer/touch/scroll/gesture input.
 unsafe extern "system" fn video_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1055,7 +1183,6 @@ unsafe extern "system" fn video_wnd_proc(
         WM_LBUTTONDOWN => {
             let _ = unsafe { SetFocus(Some(st.parent_hwnd)) };
             let (x, y) = unpack_xy(lparam);
-            // Detect start of bottom-edge swipe-up gesture (last 18px of video canvas).
             if st.canvas_h > 40 && y >= (st.canvas_h as i32 - 18) {
                 st.bottom_swipe_start = Some((x, y));
                 st.bottom_swipe_fired = false;

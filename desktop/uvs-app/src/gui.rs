@@ -1,4 +1,8 @@
-//! Slint GUI App Dock + Windows 11 System Tray controller.
+//! Direct Phone Streaming GUI Controller + On-Demand Settings / Pair / Pop-out Apps Popup.
+//!
+//! Opening `unstablevs.exe` immediately connects to your Android phone and starts streaming
+//! its screen in a native Win32/D3D11VA window (full control to open/close any app directly).
+//! Clicking the small `⚙` icon on the bottom bar opens the Settings / Pair / Pop-out Apps popup.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -33,25 +37,29 @@ enum UiUpdate {
         icons_done: bool,
     },
     Status(String),
-    ActiveChanged,
+    SessionStarted,
+    SessionEnded,
     PairingStatus {
         text: String,
         done: bool,
     },
 }
 
-struct DockState {
+struct GuiState {
     apps: Vec<CachedApp>,
     icon_cache: HashMap<String, Image>,
     pinned: HashSet<String>,
-    filter_mode: i32, // 0 = All, 1 = Pinned, 2 = User Apps
+    filter_mode: i32,
     search: String,
     active_serial: Option<String>,
-    dock_visible: bool,
+    settings_visible: bool,
+    auto_started_once: bool,
+    apps_synced_for_serial: Option<String>,
+    ever_had_window: bool,
     config: AppConfig,
 }
 
-impl DockState {
+impl GuiState {
     fn load() -> Self {
         let config = AppConfig::load();
         let pinned: HashSet<String> = config.pinned_apps.iter().cloned().collect();
@@ -60,11 +68,22 @@ impl DockState {
             apps,
             icon_cache: HashMap::new(),
             pinned,
-            filter_mode: 2, // Default to User Apps so real apps appear first
+            filter_mode: 2,
             search: String::new(),
             active_serial: None,
-            dock_visible: true,
+            settings_visible: false,
+            auto_started_once: false,
+            apps_synced_for_serial: None,
+            ever_had_window: false,
             config,
+        }
+    }
+
+    fn codec_arg(&self) -> VideoCodecArg {
+        match self.config.default_codec.as_str() {
+            "h265" | "hevc" => VideoCodecArg::H265,
+            "av1" => VideoCodecArg::Av1,
+            _ => VideoCodecArg::H264,
         }
     }
 
@@ -80,10 +99,6 @@ impl DockState {
             return Some(img);
         }
         None
-    }
-
-    fn invalidate_missing_icons(&mut self) {
-        // Keep already-loaded images; newly written PNGs will be picked up lazily in `get_icon`.
     }
 
     fn build_rows(&mut self, active_keys: &HashSet<String>) -> Vec<AppRow> {
@@ -104,7 +119,6 @@ impl DockState {
             .cloned()
             .collect();
 
-        // Pinned apps always first, then active windows, then alphabetical.
         filtered.sort_by(|a, b| {
             let ap = self.pinned.contains(&a.package_name);
             let bp = self.pinned.contains(&b.package_name);
@@ -164,25 +178,38 @@ impl DockState {
     }
 }
 
-/// Run the full Windows 11 GUI App Dock + System Tray on the main thread.
 pub fn run_gui(adb: AdbClient) -> Result<()> {
     let rt = Arc::new(tokio::runtime::Runtime::new()?);
     let host = SessionHost::new()?;
+    let (settings_tx, settings_rx) = unbounded::<()>();
+    host.set_settings_callback(settings_tx);
+
     let tray = match SystemTray::new() {
         Ok(t) => Some(t),
         Err(e) => {
-            warn!(error = %e, "System tray icon unavailable; running standalone dock window");
+            warn!(error = %e, "System tray icon unavailable");
             None
         }
     };
 
     let dock = DockWindow::new()?;
-    let state = Rc::new(RefCell::new(DockState::load()));
+    let state = Rc::new(RefCell::new(GuiState::load()));
     let (ui_tx, ui_rx) = unbounded::<UiUpdate>();
 
-    // Populate any cached apps immediately (<50 ms startup!).
+    // Sync initial settings widgets from persisted config.toml.
     {
         let mut st = state.borrow_mut();
+        dock.set_codec_idx(if st.config.default_codec == "h265" {
+            1
+        } else {
+            0
+        });
+        dock.set_bitrate_mbps((st.config.default_bitrate / 1_000_000).clamp(4, 16) as i32);
+        dock.set_max_fps(if st.config.max_fps <= 30 { 30 } else { 60 });
+        dock.set_audio_enabled(st.config.audio_enabled);
+        dock.set_keep_phone_on_top(st.config.always_on_top);
+        dock.set_turn_screen_off(st.config.turn_screen_off);
+        dock.set_debug_hud(st.config.debug_hud);
         dock.set_filter_mode(st.filter_mode);
         dock.set_total_apps(st.apps.len() as i32);
         let active: HashSet<String> = host.active_keys().into_iter().collect();
@@ -190,7 +217,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         dock.set_app_rows(ModelRc::new(VecModel::from(rows)));
     }
 
-    // Helper closure to refresh the Slint grid from DockState.
     let refresh_grid = {
         let dock_weak = dock.as_weak();
         let state = state.clone();
@@ -207,7 +233,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         }
     };
 
-    // Helper to trigger app + icon fetch from the connected phone.
+    // Sync apps + icons lazily (only when user opens Pop-out Apps tab or clicks Refresh).
     let spawn_app_sync = {
         let rt = rt.clone();
         let adb = adb.clone();
@@ -216,8 +242,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             let adb = adb.clone();
             let ui_tx = ui_tx.clone();
             rt.spawn(async move {
-                // Step 1: quick metadata fetch so the app list is up to date right away.
-                let _ = ui_tx.send(UiUpdate::Status("Loading apps from phone...".into()));
+                let _ = ui_tx.send(UiUpdate::Status("Syncing apps...".into()));
                 if let Ok(meta_out) =
                     run_server_query(&adb, &serial, &ServerArgs::list_apps_with_icons(false)).await
                 {
@@ -231,35 +256,24 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                         icons_done: !missing_icons,
                     });
                     if !missing_icons {
-                        let _ =
-                            ui_tx.send(UiUpdate::Status("Ready — click any app to stream".into()));
+                        let _ = ui_tx.send(UiUpdate::Status("Ready".into()));
                         return;
                     }
                 }
-
-                // Step 2: fetch real 96x96 Android app icons and cache PNG + ICO locally.
-                let _ = ui_tx.send(UiUpdate::Status("Caching app icons...".into()));
-                match run_server_query(&adb, &serial, &ServerArgs::list_apps_with_icons(true)).await
+                if let Ok(full_out) =
+                    run_server_query(&adb, &serial, &ServerArgs::list_apps_with_icons(true)).await
                 {
-                    Ok(full_out) => {
-                        let apps = parse_and_cache_apps(&full_out);
-                        let _ = ui_tx.send(UiUpdate::AppsLoaded {
-                            apps,
-                            icons_done: true,
-                        });
-                        let _ = ui_tx.send(UiUpdate::Status(
-                            "Ready — click any app to open its window".into(),
-                        ));
-                    }
-                    Err(e) => {
-                        let _ = ui_tx.send(UiUpdate::Status(format!("App sync error: {e}")));
-                    }
+                    let apps = parse_and_cache_apps(&full_out);
+                    let _ = ui_tx.send(UiUpdate::AppsLoaded {
+                        apps,
+                        icons_done: true,
+                    });
+                    let _ = ui_tx.send(UiUpdate::Status("Ready".into()));
                 }
             });
         }
     };
 
-    // Helper to launch an Android app (or the main phone screen when `pkg` is None).
     let launch_session = {
         let rt = rt.clone();
         let adb = adb.clone();
@@ -267,7 +281,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let state = state.clone();
         let ui_tx = ui_tx.clone();
         move |pkg: Option<String>| {
-            let (serial, display_name, icon_path) = {
+            let opts = {
                 let st = state.borrow();
                 let name = pkg.as_ref().and_then(|p| {
                     st.apps
@@ -279,52 +293,85 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     .as_ref()
                     .map(|p| icon_ico_path(p))
                     .filter(|p| p.exists());
-                (st.active_serial.clone(), name, ico)
+                LaunchOptions {
+                    serial: st.active_serial.clone(),
+                    package: pkg,
+                    display_name: name,
+                    icon_path: ico,
+                    width: 1088,
+                    height: 2400,
+                    dpi: 440,
+                    codec: st.codec_arg(),
+                    bit_rate: st.config.default_bitrate,
+                    max_fps: st.config.max_fps,
+                    video_encoder: None,
+                    audio: st.config.audio_enabled,
+                    flex_display: false,
+                    always_on_top: st.config.always_on_top,
+                    turn_screen_off: st.config.turn_screen_off,
+                    debug_hud: st.config.debug_hud,
+                }
             };
 
-            let label = display_name
-                .clone()
-                .or_else(|| pkg.clone())
-                .unwrap_or_else(|| "Phone Screen".to_string());
-            let _ = ui_tx.send(UiUpdate::Status(format!("Opening {label}...")));
+            let key = opts.session_key();
+            if host.is_active(&key) {
+                return;
+            }
 
             let adb = adb.clone();
             let host = host.clone();
             let ui_tx = ui_tx.clone();
-            let opts = LaunchOptions {
-                serial,
-                package: pkg,
-                display_name,
-                icon_path,
-                width: 1088,
-                height: 2400,
-                dpi: 440,
-                codec: VideoCodecArg::H264,
-                bit_rate: 8_000_000,
-                max_fps: 60,
-                video_encoder: None,
-                audio: true,
-                flex_display: true,
-                turn_screen_off: false,
-                debug_hud: false,
-            };
-
             rt.spawn(async move {
-                let _ = ui_tx.send(UiUpdate::ActiveChanged);
-                // Give window creation a moment, then refresh active dot.
                 let tx_ping = ui_tx.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(900)).await;
-                    let _ = tx_ping.send(UiUpdate::ActiveChanged);
+                    let _ = tx_ping.send(UiUpdate::SessionStarted);
                 });
 
                 if let Err(e) = run_window_session(&adb, host, opts).await {
-                    warn!(error = %e, "Window session failed");
-                    let _ = ui_tx.send(UiUpdate::Status(format!("Launch error: {e}")));
-                } else {
-                    let _ = ui_tx.send(UiUpdate::Status("Ready".into()));
+                    warn!(error = %e, "Streaming session failed");
+                    let _ = ui_tx.send(UiUpdate::Status(format!("Stream error: {e}")));
                 }
-                let _ = ui_tx.send(UiUpdate::ActiveChanged);
+                let _ = ui_tx.send(UiUpdate::SessionEnded);
+            });
+        }
+    };
+
+    let start_pairing_flow = {
+        let dock_weak = dock.as_weak();
+        let rt = rt.clone();
+        let adb = adb.clone();
+        let ui_tx = ui_tx.clone();
+        move || {
+            let session = PairingSession::new();
+            if let Some(d) = dock_weak.upgrade() {
+                if let Some(img) = qr_to_slint_image(&session.qr.payload) {
+                    d.set_qr_image(img);
+                    d.set_has_qr(true);
+                }
+                d.set_pairing_status(SharedString::from(format!(
+                    "Scan this QR code in Wireless debugging (service {})",
+                    session.qr.service_name
+                )));
+            }
+            let adb = adb.clone();
+            let ui_tx = ui_tx.clone();
+            rt.spawn(async move {
+                match session.wait_and_pair(&adb, Duration::from_secs(120)).await {
+                    Ok(ep) => {
+                        info!(endpoint = %ep, "GUI QR pairing succeeded");
+                        let _ = ui_tx.send(UiUpdate::PairingStatus {
+                            text: format!("Paired & connected: {ep}"),
+                            done: true,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = ui_tx.send(UiUpdate::PairingStatus {
+                            text: format!("Waiting for phone: {e}"),
+                            done: false,
+                        });
+                    }
+                }
             });
         }
     };
@@ -336,7 +383,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         rt.spawn(async move {
             let _ = adb.ensure_server().await;
 
-            // Spawn mDNS wireless auto-connector.
             let adb_mdns = adb.clone();
             tokio::spawn(async move {
                 if let Ok(mut disc) = DiscoveryHandle::start() {
@@ -350,6 +396,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             });
 
             let mut last_serial: Option<String> = None;
+            let mut first_check = true;
             loop {
                 let online = adb
                     .list_devices()
@@ -357,7 +404,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     .ok()
                     .and_then(|devs| devs.into_iter().find(|d| d.state == DeviceState::Device));
                 let cur_serial = online.as_ref().map(|d| d.serial.clone());
-                if cur_serial != last_serial {
+                if first_check || cur_serial != last_serial {
+                    first_check = false;
                     last_serial = cur_serial;
                     let _ = ui_tx.send(UiUpdate::DeviceChanged(online));
                 }
@@ -367,6 +415,80 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     }
 
     // ── Slint Callbacks ──────────────────────────────────────────────
+    {
+        let state = state.clone();
+        let spawn_app_sync = spawn_app_sync.clone();
+        dock.on_tab_changed(move |tab| {
+            if tab == 2 {
+                let (serial, need_sync) = {
+                    let st = state.borrow();
+                    let need =
+                        st.active_serial.is_some() && st.apps_synced_for_serial != st.active_serial;
+                    (st.active_serial.clone(), need)
+                };
+                if need_sync && let Some(s) = serial {
+                    state.borrow_mut().apps_synced_for_serial = Some(s.clone());
+                    spawn_app_sync(s, false);
+                }
+            }
+        });
+    }
+
+    {
+        let dock_weak = dock.as_weak();
+        let state = state.clone();
+        let host = host.clone();
+        let launch_session = launch_session.clone();
+        dock.on_apply_settings(move || {
+            if let Some(d) = dock_weak.upgrade() {
+                let mut st = state.borrow_mut();
+                st.config.default_codec = if d.get_codec_idx() == 1 {
+                    "h265".into()
+                } else {
+                    "h264".into()
+                };
+                st.config.default_bitrate = (d.get_bitrate_mbps().clamp(4, 16) as u32) * 1_000_000;
+                st.config.max_fps = if d.get_max_fps() <= 30 { 30 } else { 60 };
+                st.config.audio_enabled = d.get_audio_enabled();
+                st.config.always_on_top = d.get_keep_phone_on_top();
+                st.config.turn_screen_off = d.get_turn_screen_off();
+                st.config.debug_hud = d.get_debug_hud();
+                let _ = st.config.save();
+                d.set_status_text(SharedString::from("Settings saved — restarting stream..."));
+            }
+            // Restart the main phone stream with the new settings.
+            host.close_key("__phone_screen__");
+            std::thread::sleep(Duration::from_millis(200));
+            launch_session(None);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let host = host.clone();
+        dock.on_always_on_top_changed(move |topmost| {
+            {
+                let mut st = state.borrow_mut();
+                st.config.always_on_top = topmost;
+                let _ = st.config.save();
+            }
+            host.set_always_on_top(topmost);
+        });
+    }
+
+    {
+        let launch_session = launch_session.clone();
+        let dock_weak = dock.as_weak();
+        let state = state.clone();
+        dock.on_launch_phone_screen(move || {
+            launch_session(None);
+            if let Some(d) = dock_weak.upgrade() {
+                let _ = d.hide();
+                state.borrow_mut().settings_visible = false;
+            }
+        });
+    }
+
     {
         let state = state.clone();
         let refresh_grid = refresh_grid.clone();
@@ -393,13 +515,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let launch_session = launch_session.clone();
         dock.on_launch_app(move |pkg| {
             launch_session(Some(pkg.to_string()));
-        });
-    }
-
-    {
-        let launch_session = launch_session.clone();
-        dock.on_launch_phone_screen(move || {
-            launch_session(None);
         });
     }
 
@@ -431,64 +546,12 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             if let Some(serial) = state.borrow().active_serial.clone() {
                 spawn_app_sync(serial, true);
             } else {
-                let _ = ui_tx.send(UiUpdate::Status("No connected phone to refresh".into()));
+                let _ = ui_tx.send(UiUpdate::Status("No connected phone".into()));
             }
         });
     }
 
-    let start_pairing_flow = {
-        let dock_weak = dock.as_weak();
-        let rt = rt.clone();
-        let adb = adb.clone();
-        let ui_tx = ui_tx.clone();
-        move || {
-            let session = PairingSession::new();
-            if let Some(d) = dock_weak.upgrade() {
-                d.set_show_pairing(true);
-                if let Some(img) = qr_to_slint_image(&session.qr.payload) {
-                    d.set_qr_image(img);
-                    d.set_has_qr(true);
-                }
-                d.set_pairing_status(SharedString::from(format!(
-                    "Scan this QR code in Wireless debugging (service {})",
-                    session.qr.service_name
-                )));
-            }
-            let adb = adb.clone();
-            let ui_tx = ui_tx.clone();
-            rt.spawn(async move {
-                match session.wait_and_pair(&adb, Duration::from_secs(120)).await {
-                    Ok(ep) => {
-                        info!(endpoint = %ep, "GUI QR pairing succeeded");
-                        let _ = ui_tx.send(UiUpdate::PairingStatus {
-                            text: format!("Paired & connected: {ep}"),
-                            done: true,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = ui_tx.send(UiUpdate::PairingStatus {
-                            text: format!("QR pairing did not finish: {e}"),
-                            done: false,
-                        });
-                    }
-                }
-            });
-        }
-    };
-
-    {
-        let start_pairing_flow = start_pairing_flow.clone();
-        dock.on_start_qr_pairing(start_pairing_flow);
-    }
-
-    {
-        let dock_weak = dock.as_weak();
-        dock.on_cancel_pairing(move || {
-            if let Some(d) = dock_weak.upgrade() {
-                d.set_show_pairing(false);
-            }
-        });
-    }
+    dock.on_start_qr_pairing(start_pairing_flow.clone());
 
     {
         let rt = rt.clone();
@@ -541,55 +604,76 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     {
         let dock_weak = dock.as_weak();
         let state = state.clone();
-        dock.on_hide_to_tray(move || {
+        dock.on_hide_window(move || {
             if let Some(d) = dock_weak.upgrade() {
                 let _ = d.hide();
-                state.borrow_mut().dock_visible = false;
+                state.borrow_mut().settings_visible = false;
             }
         });
     }
 
-    // Intercept window X button: hide to tray if tray is active (keeps Android windows alive!).
-    if tray.is_some() {
+    // Closing the Settings popup hides it (if a phone window is open) or quits (if no windows open).
+    {
         let state = state.clone();
+        let host = host.clone();
         dock.window().on_close_requested(move || {
-            state.borrow_mut().dock_visible = false;
+            state.borrow_mut().settings_visible = false;
+            if host.active_keys().is_empty() {
+                host.shutdown();
+                let _ = slint::quit_event_loop();
+            }
             CloseRequestResponse::HideWindow
         });
     }
 
-    // ── Periodic UI Pump (80 ms): drain background events & tray clicks ──
+    // ── Periodic UI Pump (80 ms): handle ⚙ clicks, tray clicks, and device updates ──
     let pump_timer = Timer::default();
     {
         let dock_weak = dock.as_weak();
         let state = state.clone();
         let host = host.clone();
         let refresh_grid = refresh_grid.clone();
-        let spawn_app_sync = spawn_app_sync.clone();
         let launch_session = launch_session.clone();
         let start_pairing_flow = start_pairing_flow.clone();
 
         pump_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            // Handle ⚙ Settings icon clicks from any streaming window!
+            while settings_rx.try_recv().is_ok() {
+                if let Some(d) = dock_weak.upgrade() {
+                    let vis = state.borrow().settings_visible;
+                    if vis {
+                        let _ = d.hide();
+                        state.borrow_mut().settings_visible = false;
+                    } else {
+                        d.set_active_tab(0);
+                        let _ = d.show();
+                        state.borrow_mut().settings_visible = true;
+                    }
+                }
+            }
+
             if let Some(t) = &tray
                 && let Some(action) = t.poll_action()
             {
                 match action {
                     TrayAction::ToggleDock => {
                         if let Some(d) = dock_weak.upgrade() {
-                            let vis = state.borrow().dock_visible;
+                            let vis = state.borrow().settings_visible;
                             if vis {
                                 let _ = d.hide();
-                                state.borrow_mut().dock_visible = false;
+                                state.borrow_mut().settings_visible = false;
                             } else {
+                                d.set_active_tab(0);
                                 let _ = d.show();
-                                state.borrow_mut().dock_visible = true;
+                                state.borrow_mut().settings_visible = true;
                             }
                         }
                     }
                     TrayAction::ShowPairing => {
                         if let Some(d) = dock_weak.upgrade() {
+                            d.set_active_tab(1);
                             let _ = d.show();
-                            state.borrow_mut().dock_visible = true;
+                            state.borrow_mut().settings_visible = true;
                         }
                         start_pairing_flow();
                     }
@@ -620,39 +704,74 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                         d.set_device_connected(true);
                         d.set_device_name(SharedString::from(model));
                         d.set_device_detail(SharedString::from(format!("{mode} • {}", dev.serial)));
-                        d.set_show_pairing(false);
-                        d.set_loading_apps(true);
-                        state.borrow_mut().active_serial = Some(dev.serial.clone());
-                        spawn_app_sync(dev.serial, false);
+                        let should_auto_start = {
+                            let mut st = state.borrow_mut();
+                            st.active_serial = Some(dev.serial.clone());
+                            if !st.auto_started_once {
+                                st.auto_started_once = true;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_auto_start {
+                            // Immediately launch full direct Phone Streaming!
+                            launch_session(None);
+                            if state.borrow().settings_visible {
+                                let _ = d.hide();
+                                state.borrow_mut().settings_visible = false;
+                            }
+                        }
                     }
                     UiUpdate::DeviceChanged(None) => {
                         d.set_device_connected(false);
                         d.set_device_name(SharedString::from("UnstableVS"));
                         d.set_device_detail(SharedString::from(
-                            "Connect USB or click Pair for Wireless Debugging",
+                            "Connect USB or scan QR code for Wireless Debugging",
                         ));
-                        d.set_loading_apps(false);
-                        state.borrow_mut().active_serial = None;
+                        let show_pair = {
+                            let mut st = state.borrow_mut();
+                            st.active_serial = None;
+                            !st.auto_started_once && !st.settings_visible
+                        };
+                        if show_pair {
+                            // No phone found on startup: show the Pairing tab so user can connect.
+                            d.set_active_tab(1);
+                            let _ = d.show();
+                            state.borrow_mut().settings_visible = true;
+                            start_pairing_flow();
+                        }
                     }
                     UiUpdate::AppsLoaded { apps, icons_done } => {
-                        {
-                            let mut st = state.borrow_mut();
-                            st.apps = apps;
-                            st.invalidate_missing_icons();
-                        }
+                        state.borrow_mut().apps = apps;
                         d.set_loading_apps(!icons_done);
                         need_grid = true;
                     }
                     UiUpdate::Status(msg) => {
                         d.set_status_text(SharedString::from(msg));
                     }
-                    UiUpdate::ActiveChanged => {
+                    UiUpdate::SessionStarted => {
+                        state.borrow_mut().ever_had_window = true;
                         need_grid = true;
+                    }
+                    UiUpdate::SessionEnded => {
+                        need_grid = true;
+                        // When the user closes the phone window (and Settings isn't open), exit cleanly!
+                        let st = state.borrow();
+                        if st.ever_had_window
+                            && !st.settings_visible
+                            && host.active_keys().is_empty()
+                        {
+                            drop(st);
+                            host.shutdown();
+                            let _ = slint::quit_event_loop();
+                            return;
+                        }
                     }
                     UiUpdate::PairingStatus { text, done } => {
                         d.set_pairing_status(SharedString::from(text));
                         if done {
-                            d.set_show_pairing(false);
+                            d.set_active_tab(0);
                         }
                     }
                 }
@@ -663,8 +782,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
     }
 
-    // Show the dock window immediately and keep the event loop alive when hidden to tray.
-    dock.show()?;
+    // Do NOT show the Settings popup initially — the background device watcher immediately
+    // opens the direct Phone Streaming window (or shows Pairing only if no phone is connected).
     let _ = slint::run_event_loop_until_quit();
 
     drop(pump_timer);
