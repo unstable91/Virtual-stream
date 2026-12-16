@@ -17,6 +17,7 @@ use slint::{
 };
 use tracing::{info, warn};
 use uvs_adb::discovery::{DiscoveryHandle, ServiceKind};
+use uvs_adb::protocol::{detect_windows_gateway_ips, probe_tcp_endpoint};
 use uvs_adb::{AdbClient, DeviceInfo, DeviceState, PairingSession};
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg};
 use uvs_ui::{
@@ -42,6 +43,11 @@ enum UiUpdate {
     PairingStatus {
         text: String,
         done: bool,
+    },
+    TcpipStatus {
+        text: String,
+        endpoint: Option<String>,
+        switch_to_wireless: Option<String>,
     },
 }
 
@@ -211,6 +217,12 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         dock.set_keep_phone_on_top(st.config.always_on_top);
         dock.set_turn_screen_off(st.config.turn_screen_off);
         dock.set_debug_hud(st.config.debug_hud);
+        if let Some(ep) = &st.config.last_tcpip_endpoint {
+            dock.set_tcpip_endpoint(SharedString::from(ep));
+            dock.set_tcpip_status(SharedString::from(format!(
+                "Saved wireless target: {ep} (auto-connects on hotspot/Wi-Fi)"
+            )));
+        }
         dock.set_filter_mode(st.filter_mode);
         dock.set_total_apps(st.apps.len() as i32);
         let active: HashSet<String> = host.active_keys().into_iter().collect();
@@ -400,11 +412,43 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             let mut last_serial: Option<String> = None;
             let mut first_check = true;
             loop {
-                let online = adb
-                    .list_devices()
-                    .await
-                    .ok()
-                    .and_then(|devs| devs.into_iter().find(|d| d.state == DeviceState::Device));
+                let mut online = adb.list_devices().await.ok().and_then(|devs| {
+                    let ready: Vec<DeviceInfo> = devs
+                        .into_iter()
+                        .filter(|d| d.state == DeviceState::Device)
+                        .collect();
+                    ready
+                        .iter()
+                        .find(|d| d.is_wireless())
+                        .or_else(|| ready.first())
+                        .cloned()
+                });
+
+                if online.is_none() {
+                    let mut candidates: Vec<String> = Vec::new();
+                    if let Some(saved) = AppConfig::load().last_tcpip_endpoint {
+                        candidates.push(saved);
+                    }
+                    for gw in detect_windows_gateway_ips().await {
+                        let ep = format!("{gw}:5555");
+                        if !candidates.contains(&ep) {
+                            candidates.push(ep);
+                        }
+                    }
+                    for ep in candidates {
+                        if probe_tcp_endpoint(&ep, Duration::from_millis(600)).await
+                            && adb.connect_wireless(&ep).await.is_ok()
+                        {
+                            online = adb.list_devices().await.ok().and_then(|devs| {
+                                devs.into_iter().find(|d| d.state == DeviceState::Device)
+                            });
+                            if online.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 let cur_serial = online.as_ref().map(|d| d.serial.clone());
                 if first_check || cur_serial != last_serial {
                     first_check = false;
@@ -551,6 +595,183 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             } else {
                 let _ = ui_tx.send(UiUpdate::Status("No connected phone".into()));
             }
+        });
+    }
+
+    // ── Hotspot / Wi-Fi TCP 5555 Callbacks ───────────────────────────
+    {
+        let rt = rt.clone();
+        let adb = adb.clone();
+        let ui_tx = ui_tx.clone();
+        dock.on_enable_tcpip_5555(move || {
+            let adb = adb.clone();
+            let ui_tx = ui_tx.clone();
+            let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                text: "Detecting phone IP & enabling ADB TCP port 5555...".into(),
+                endpoint: None,
+                switch_to_wireless: None,
+            });
+            rt.spawn(async move {
+                let devs = match adb.list_devices().await {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                            text: format!("ADB error: {e}"),
+                            endpoint: None,
+                            switch_to_wireless: None,
+                        });
+                        return;
+                    }
+                };
+                let target = devs
+                    .iter()
+                    .find(|d| d.state == DeviceState::Device && !d.is_wireless())
+                    .or_else(|| devs.iter().find(|d| d.state == DeviceState::Device));
+                let Some(dev) = target else {
+                    let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                        text: "Plug in your phone via USB first, then click Enable Wireless (5555)."
+                            .into(),
+                        endpoint: None,
+                        switch_to_wireless: None,
+                    });
+                    return;
+                };
+
+                let ips = adb
+                    .detect_device_wireless_ips(&dev.serial)
+                    .await
+                    .unwrap_or_default();
+                let Some((iface, ip)) = ips.first().cloned() else {
+                    let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                        text: "No hotspot or Wi-Fi IP found on phone. Turn on Mobile Hotspot or Wi-Fi first."
+                            .into(),
+                        endpoint: None,
+                        switch_to_wireless: None,
+                    });
+                    return;
+                };
+
+                if let Err(e) = adb.enable_tcpip(&dev.serial, 5555).await {
+                    let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                        text: format!("adb tcpip 5555 failed: {e}"),
+                        endpoint: None,
+                        switch_to_wireless: None,
+                    });
+                    return;
+                }
+
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let endpoint = format!("{ip}:5555");
+                let mut connected = false;
+                let mut last_err = String::new();
+                for _ in 0..4 {
+                    match adb.connect_wireless(&endpoint).await {
+                        Ok(_) => {
+                            connected = true;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = e.to_string();
+                            tokio::time::sleep(Duration::from_millis(700)).await;
+                        }
+                    }
+                }
+
+                if connected {
+                    info!(%endpoint, %iface, "ADB TCP/IP 5555 wireless connected");
+                    let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                        text: format!(
+                            "Connected wirelessly to {endpoint} ({iface}) — you can unplug USB now!"
+                        ),
+                        endpoint: Some(endpoint.clone()),
+                        switch_to_wireless: Some(endpoint),
+                    });
+                } else {
+                    let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                        text: format!(
+                            "Port 5555 enabled on {ip} ({iface}), but PC could not reach {endpoint}: {last_err}. Make sure PC is joined to the phone's hotspot/Wi-Fi."
+                        ),
+                        endpoint: Some(endpoint),
+                        switch_to_wireless: None,
+                    });
+                }
+            });
+        });
+    }
+
+    {
+        let rt = rt.clone();
+        let adb = adb.clone();
+        let ui_tx = ui_tx.clone();
+        dock.on_connect_tcpip(move |ep| {
+            let mut target = ep.trim().to_string();
+            if target.is_empty() {
+                let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                    text: "Enter phone IP (e.g. 10.50.26.26:5555)".into(),
+                    endpoint: None,
+                    switch_to_wireless: None,
+                });
+                return;
+            }
+            if !target.contains(':') {
+                target.push_str(":5555");
+            }
+            let adb = adb.clone();
+            let ui_tx = ui_tx.clone();
+            let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                text: format!("Connecting to {target}..."),
+                endpoint: Some(target.clone()),
+                switch_to_wireless: None,
+            });
+            rt.spawn(async move {
+                match adb.connect_wireless(&target).await {
+                    Ok(_) => {
+                        let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                            text: format!("Connected wirelessly to {target}!"),
+                            endpoint: Some(target.clone()),
+                            switch_to_wireless: Some(target),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                            text: format!("Could not connect to {target}: {e}"),
+                            endpoint: Some(target),
+                            switch_to_wireless: None,
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let rt = rt.clone();
+        let adb = adb.clone();
+        let state = state.clone();
+        let ui_tx = ui_tx.clone();
+        dock.on_disable_tcpip_usb(move || {
+            let saved_ep = {
+                let mut st = state.borrow_mut();
+                let ep = st.config.last_tcpip_endpoint.take();
+                let _ = st.config.save();
+                ep
+            };
+            let serial = state.borrow().active_serial.clone();
+            let adb = adb.clone();
+            let ui_tx = ui_tx.clone();
+            rt.spawn(async move {
+                if let Some(s) = serial {
+                    let _ = adb.disable_tcpip_usb(&s).await;
+                }
+                if let Some(ep) = saved_ep {
+                    let _ = adb.disconnect_wireless(&ep).await;
+                }
+                let _ = ui_tx.send(UiUpdate::TcpipStatus {
+                    text: "Switched back to USB-only mode (TCP port 5555 closed).".into(),
+                    endpoint: Some(String::new()),
+                    switch_to_wireless: None,
+                });
+            });
         });
     }
 
@@ -775,6 +996,26 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                         d.set_pairing_status(SharedString::from(text));
                         if done {
                             d.set_active_tab(0);
+                        }
+                    }
+                    UiUpdate::TcpipStatus {
+                        text,
+                        endpoint,
+                        switch_to_wireless,
+                    } => {
+                        d.set_tcpip_status(SharedString::from(text));
+                        if let Some(ep) = endpoint {
+                            d.set_tcpip_endpoint(SharedString::from(&ep));
+                            let mut st = state.borrow_mut();
+                            st.config.last_tcpip_endpoint =
+                                if ep.is_empty() { None } else { Some(ep) };
+                            let _ = st.config.save();
+                        }
+                        if let Some(wireless_serial) = switch_to_wireless {
+                            state.borrow_mut().active_serial = Some(wireless_serial);
+                            host.close_key("__phone_screen__");
+                            std::thread::sleep(Duration::from_millis(200));
+                            launch_session(None);
                         }
                     }
                 }

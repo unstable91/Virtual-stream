@@ -281,7 +281,9 @@ export component DockWindow inherits Window {
     in-out property <[AppRow]> app_rows: [];
     in-out property <int> total_apps: 0;
 
-    // Pairing state
+    // Pairing & Hotspot TCP 5555 state
+    in-out property <string> tcpip_endpoint: "";
+    in-out property <string> tcpip_status: "Plug in USB once, then click Enable Wireless (5555) to use over your mobile hotspot or Wi-Fi.";
     in-out property <image> qr_image;
     in-out property <bool> has_qr: false;
     in-out property <string> pairing_status: "Open Settings → Developer options → Wireless debugging → Pair device with QR code";
@@ -297,6 +299,9 @@ export component DockWindow inherits Window {
     callback launch_app(string);
     callback toggle_pin(string);
     callback refresh_apps();
+    callback enable_tcpip_5555();
+    callback connect_tcpip(string);
+    callback disable_tcpip_usb();
     callback start_qr_pairing();
     callback manual_pair(string, string);
     callback close_all_windows();
@@ -360,7 +365,7 @@ export component DockWindow inherits Window {
             }
             SegBtn {
                 horizontal-stretch: 1;
-                label: "Pair Phone";
+                label: "Wireless / Pair";
                 selected: active_tab == 1;
                 clicked => {
                     active_tab = 1;
@@ -513,81 +518,152 @@ export component DockWindow inherits Window {
             }
         }
 
-        // ── TAB 1: Pair Phone ────────────────────────────────────────
-        if active_tab == 1: Rectangle {
+        // ── TAB 1: Wireless (Hotspot TCP 5555 + TLS QR Pairing) ──────
+        if active_tab == 1: ScrollView {
             vertical-stretch: 1;
-            border-radius: 12px;
-            background: #171921;
-            border-width: 1px;
-            border-color: #242836;
-
             VerticalLayout {
-                padding: 16px;
                 spacing: 10px;
-                alignment: center;
+                padding-right: 4px;
 
-                Text {
-                    text: "Pair Android Phone (Wireless Debugging)";
-                    color: #F9FAFB;
-                    font-size: 14px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
+                // Card 1: Mobile Hotspot / Wi-Fi TCP 5555
+                Rectangle {
+                    border-radius: 12px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #2B3B5C;
 
-                Text {
-                    text: pairing_status;
-                    color: #9CA3AF;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                }
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
 
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 196px;
-                        height: 196px;
-                        border-radius: 10px;
-                        background: #FFFFFF;
+                        Text {
+                            text: "Hotspot / Wi-Fi Wireless (ADB TCP 5555)";
+                            color: #F9FAFB;
+                            font-size: 13px;
+                            font-weight: 700;
+                        }
 
-                        if has_qr: Image {
-                            x: 10px;
-                            y: 10px;
-                            width: 176px;
-                            height: 176px;
-                            source: qr_image;
-                            image-fit: contain;
-                            image-rendering: pixelated;
+                        Text {
+                            text: tcpip_status;
+                            color: #9CA3AF;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionBtn {
+                                horizontal-stretch: 2;
+                                label: "Enable Wireless (5555)";
+                                accent: true;
+                                clicked => { root.enable_tcpip_5555(); }
+                            }
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: "USB Only";
+                                clicked => { root.disable_tcpip_usb(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit {
+                                placeholder-text: "Phone IP:5555 (auto-detected)";
+                                text <=> tcpip_endpoint;
+                                horizontal-stretch: 2;
+                            }
+                            ActionBtn {
+                                label: "Connect";
+                                min-width: 72px;
+                                clicked => { root.connect_tcpip(tcpip_endpoint); }
+                            }
+                        }
+
+                        Text {
+                            text: "Persists after unplugging USB until phone reboot. Safe on your private WPA2/WPA3 hotspot; switch to USB Only on public Wi-Fi.";
+                            color: #6B7280;
+                            font-size: 10px;
+                            wrap: word-wrap;
                         }
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 6px;
-                    LineEdit {
-                        placeholder-text: "IP:PORT";
-                        text <=> manual_endpoint;
-                        horizontal-stretch: 2;
-                    }
-                    LineEdit {
-                        placeholder-text: "6-digit code";
-                        text <=> manual_code;
-                        horizontal-stretch: 1;
-                    }
-                    ActionBtn {
-                        label: "Pair";
-                        accent: true;
-                        min-width: 60px;
-                        clicked => { root.manual_pair(manual_endpoint, manual_code); }
-                    }
-                }
+                // Card 2: Android 11+ Wireless Debugging (TLS QR / Code)
+                Rectangle {
+                    border-radius: 12px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
 
-                Text {
-                    text: "realme UI / ColorOS: turn on 'Disable permission monitoring' in Developer options.";
-                    color: #FBBF24;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        alignment: center;
+
+                        Text {
+                            text: "Android 11+ Wireless Debugging (Home Wi-Fi TLS)";
+                            color: #F9FAFB;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: pairing_status;
+                            color: #9CA3AF;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 176px;
+                                height: 176px;
+                                border-radius: 10px;
+                                background: #FFFFFF;
+
+                                if has_qr: Image {
+                                    x: 8px;
+                                    y: 8px;
+                                    width: 160px;
+                                    height: 160px;
+                                    source: qr_image;
+                                    image-fit: contain;
+                                    image-rendering: pixelated;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit {
+                                placeholder-text: "IP:PORT";
+                                text <=> manual_endpoint;
+                                horizontal-stretch: 2;
+                            }
+                            LineEdit {
+                                placeholder-text: "6-digit code";
+                                text <=> manual_code;
+                                horizontal-stretch: 1;
+                            }
+                            ActionBtn {
+                                label: "Pair";
+                                accent: true;
+                                min-width: 60px;
+                                clicked => { root.manual_pair(manual_endpoint, manual_code); }
+                            }
+                        }
+
+                        Text {
+                            text: "realme UI / ColorOS: turn on 'Disable permission monitoring' in Developer options.";
+                            color: #FBBF24;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
                 }
             }
         }

@@ -13,6 +13,15 @@ use crate::AdbError;
 use crate::sync;
 
 pub const DEFAULT_ADB_ADDR: &str = "127.0.0.1:5037";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn adb_cmd(bin: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceState {
@@ -142,7 +151,7 @@ impl AdbClient {
             self.addr
         );
         let bin = self.adb_binary()?;
-        let out = Command::new(bin)
+        let out = adb_cmd(bin)
             .arg("start-server")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -213,10 +222,10 @@ impl AdbClient {
         }
     }
 
-    /// Ask the ADB daemon to connect to a wireless debugging endpoint (`ip:port`).
+    /// Ask the ADB daemon to connect to a wireless debugging or TCP/IP 5555 endpoint (`ip:port`).
     pub async fn connect_wireless(&self, target: &str) -> Result<String, AdbError> {
         let bin = self.adb_binary()?;
-        let out = Command::new(bin)
+        let out = adb_cmd(bin)
             .args(["connect", target])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -235,10 +244,52 @@ impl AdbClient {
         }
     }
 
+    /// Disconnect a wireless ADB endpoint (`ip:port`).
+    pub async fn disconnect_wireless(&self, target: &str) -> Result<(), AdbError> {
+        let bin = self.adb_binary()?;
+        let _ = adb_cmd(bin)
+            .args(["disconnect", target])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await?;
+        Ok(())
+    }
+
+    /// Switch `adbd` on `serial` (typically USB) to listen on TCP port `port` (default 5555)
+    /// across all interfaces including mobile hotspot (`ap0`) and Wi-Fi (`wlan0`).
+    pub async fn enable_tcpip(&self, serial: &str, port: u16) -> Result<String, AdbError> {
+        let mut s = self.open_transport(serial).await?;
+        send_request(&mut s, &format!("tcpip:{port}")).await?;
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut buf)).await;
+        Ok(String::from_utf8_lossy(&buf).trim().to_string())
+    }
+
+    /// Switch `adbd` on `serial` back to USB-only mode (closes TCP port 5555).
+    pub async fn disable_tcpip_usb(&self, serial: &str) -> Result<String, AdbError> {
+        let mut s = self.open_transport(serial).await?;
+        send_request(&mut s, "usb:").await?;
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut buf)).await;
+        Ok(String::from_utf8_lossy(&buf).trim().to_string())
+    }
+
+    /// Detect prioritized local IPv4 addresses on the phone (mobile hotspot `ap0`/`swlan0`
+    /// and Wi-Fi `wlan0`), skipping loopback and cellular CGNAT interfaces (`ccmni*`/`rmnet*`).
+    pub async fn detect_device_wireless_ips(
+        &self,
+        serial: &str,
+    ) -> Result<Vec<(String, String)>, AdbError> {
+        let out = self.shell_exec(serial, "ip -4 -o addr show").await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(parse_ip_addr_show(&text))
+    }
+
     /// Pair with an Android wireless debugging pairing endpoint (`ip:port` + 6-digit code).
     pub async fn pair_wireless(&self, target: &str, code: &str) -> Result<String, AdbError> {
         let bin = self.adb_binary()?;
-        let out = Command::new(bin)
+        let out = adb_cmd(bin)
             .args(["pair", target, code])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -333,7 +384,7 @@ impl AdbClient {
     /// Query `adb mdns services` as a fallback when port 5353 is contended on Windows.
     pub async fn mdns_services_cli(&self) -> Result<Vec<(String, String, String)>, AdbError> {
         let bin = self.adb_binary()?;
-        let out = Command::new(bin)
+        let out = adb_cmd(bin)
             .args(["mdns", "services"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -435,6 +486,83 @@ pub fn parse_devices_l(text: &str) -> Vec<DeviceInfo> {
         });
     }
     out
+}
+
+/// Parse `ip -4 -o addr show` from Android, returning prioritized `(interface, ipv4)` pairs
+/// (hotspot `ap0`/`swlan0`/`softap0`/`wlan1` first, then `wlan0`/`eth0`, skipping loopback & cellular).
+pub fn parse_ip_addr_show(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(u8, String, String)> = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 || parts[2] != "inet" {
+            continue;
+        }
+        let iface = parts[1].trim_end_matches(':');
+        let ip = parts[3].split('/').next().unwrap_or("");
+        if ip.is_empty() || ip.starts_with("127.") {
+            continue;
+        }
+        if iface == "lo"
+            || iface.starts_with("ccmni")
+            || iface.starts_with("rmnet")
+            || iface.starts_with("tun")
+            || iface.starts_with("dummy")
+            || iface.starts_with("p2p")
+        {
+            continue;
+        }
+        let prio = if iface.starts_with("ap")
+            || iface.starts_with("swlan")
+            || iface.starts_with("softap")
+            || iface == "wlan1"
+        {
+            0
+        } else if iface.starts_with("wlan") {
+            1
+        } else if iface.starts_with("rndis") || iface.starts_with("eth") {
+            2
+        } else {
+            3
+        };
+        found.push((prio, iface.to_string(), ip.to_string()));
+    }
+    found.sort_by_key(|(p, _, _)| *p);
+    found.into_iter().map(|(_, i, ip)| (i, ip)).collect()
+}
+
+/// Detect local IPv4 default gateway addresses on Windows (e.g., phone mobile hotspot IP).
+pub async fn detect_windows_gateway_ips() -> Vec<String> {
+    let mut cmd = Command::new("ipconfig");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let Ok(out) = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut gateways = Vec::new();
+    for line in text.lines() {
+        if line.contains("Default Gateway")
+            && let Some((_, rhs)) = line.split_once(':')
+        {
+            let ip = rhs.trim();
+            if ip.parse::<std::net::Ipv4Addr>().is_ok() && !gateways.iter().any(|g| g == ip) {
+                gateways.push(ip.to_string());
+            }
+        }
+    }
+    gateways
+}
+
+/// Fast non-blocking check whether a TCP endpoint (`ip:5555`) is listening before calling `adb connect`.
+pub async fn probe_tcp_endpoint(endpoint: &str, timeout: Duration) -> bool {
+    tokio::time::timeout(timeout, TcpStream::connect(endpoint))
+        .await
+        .is_ok_and(|r| r.is_ok())
 }
 
 /// Locate bundled or system `adb.exe`.

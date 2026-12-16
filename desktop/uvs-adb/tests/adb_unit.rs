@@ -1,6 +1,6 @@
 use uvs_adb::discovery::{parse_instance_serial, short_instance_name};
 use uvs_adb::pairing::PairingQr;
-use uvs_adb::protocol::{DeviceState, encode_request, parse_devices_l};
+use uvs_adb::protocol::{DeviceState, encode_request, parse_devices_l, parse_ip_addr_show};
 use uvs_adb::sync::{encode_data_chunk, encode_done, encode_send_header};
 
 #[test]
@@ -68,4 +68,21 @@ fn mdns_and_qr_helpers() {
     assert_eq!(qr.payload, "WIFI:T:ADB;S:uvs-424242;P:654321;;");
     let rendered = qr.render_terminal().expect("QR render");
     assert!(rendered.lines().count() > 10);
+}
+
+#[test]
+fn parse_android_ip_addr_prioritizes_hotspot_and_skips_cellular() {
+    let sample = "\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n\
+16: ccmni2    inet 100.106.108.214/8 scope global ccmni2\\       valid_lft forever\n\
+22: wlan0    inet 192.168.1.44/24 brd 192.168.1.255 scope global wlan0\\       valid_lft forever\n\
+147: ap0    inet 10.50.26.26/24 brd 10.50.26.255 scope global ap0\\       valid_lft forever\n";
+    let ips = parse_ip_addr_show(sample);
+    assert_eq!(
+        ips,
+        vec![
+            ("ap0".to_string(), "10.50.26.26".to_string()),
+            ("wlan0".to_string(), "192.168.1.44".to_string()),
+        ]
+    );
 }

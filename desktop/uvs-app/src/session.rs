@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use uvs_adb::discovery::{DiscoveryHandle, ServiceKind};
-use uvs_adb::protocol::ShellPacket;
+use uvs_adb::protocol::{ShellPacket, detect_windows_gateway_ips, probe_tcp_endpoint};
 use uvs_adb::{AdbClient, DeviceInfo, DeviceState};
 use uvs_media::{AudioPlayer, D3DContext, DecodedFrame, VideoDecoder, VideoRenderer};
 use uvs_proto::device_msg::parse_device_msg;
@@ -185,6 +185,35 @@ pub async fn resolve_device(adb: &AdbClient, requested: Option<&str>) -> Result<
     let devices = adb.list_devices().await?;
     if let Some(dev) = pick_online_device(&devices, requested) {
         return Ok(dev);
+    }
+
+    // Fast probe: saved TCP/IP 5555 endpoint (e.g. mobile hotspot) or Windows default gateway:5555.
+    if requested.is_none() || requested.is_some_and(|r| r.contains(':')) {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(req) = requested {
+            candidates.push(req.to_string());
+        }
+        if let Some(saved) = crate::config::AppConfig::load().last_tcpip_endpoint
+            && !candidates.contains(&saved)
+        {
+            candidates.push(saved);
+        }
+        for gw in detect_windows_gateway_ips().await {
+            let ep = format!("{gw}:5555");
+            if !candidates.contains(&ep) {
+                candidates.push(ep);
+            }
+        }
+        for ep in candidates {
+            if probe_tcp_endpoint(&ep, Duration::from_millis(600)).await
+                && adb.connect_wireless(&ep).await.is_ok()
+            {
+                let devices = adb.list_devices().await?;
+                if let Some(dev) = pick_online_device(&devices, requested) {
+                    return Ok(dev);
+                }
+            }
+        }
     }
 
     info!("No matching online ADB device yet; scanning mDNS for wireless debugging...");
