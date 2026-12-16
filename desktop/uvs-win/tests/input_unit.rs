@@ -44,3 +44,48 @@ fn keycode_and_char_rules() {
     assert!(!is_direct_injectable_char('🚀'));
     assert!(!is_direct_injectable_char('\n'));
 }
+
+#[test]
+fn aspect_ratio_lock_preserves_phone_ratio() {
+    use uvs_win::window::enforce_aspect_ratio;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{WMSZ_BOTTOM, WMSZ_RIGHT, WMSZ_TOPLEFT};
+
+    let chrome_h = 58; // top_h + nav_h
+
+    // Portrait 720x1600 (0.45): dragging right edge to width 360 -> canvas height must be 800
+    let mut r = RECT {
+        left: 100,
+        top: 50,
+        right: 460,
+        bottom: 600,
+    };
+    enforce_aspect_ratio(&mut r, WMSZ_RIGHT, 720, 1600, chrome_h);
+    assert_eq!(r.left, 100);
+    assert_eq!(r.right - r.left, 360);
+    assert_eq!(r.bottom - r.top - chrome_h, 800);
+
+    // Portrait 720x1600: dragging bottom edge to canvas height 800 -> width must be 360
+    let mut r2 = RECT {
+        left: 100,
+        top: 50,
+        right: 900,
+        bottom: 50 + 800 + chrome_h,
+    };
+    enforce_aspect_ratio(&mut r2, WMSZ_BOTTOM, 720, 1600, chrome_h);
+    assert_eq!(r2.right - r2.left, 360);
+    assert_eq!(r2.bottom - r2.top - chrome_h, 800);
+
+    // Top-left corner drag keeps bottom-right anchored cleanly!
+    let mut r3 = RECT {
+        left: 200,
+        top: 100,
+        right: 600,
+        bottom: 900,
+    };
+    enforce_aspect_ratio(&mut r3, WMSZ_TOPLEFT, 720, 1600, chrome_h);
+    assert_eq!(r3.right, 600);
+    assert_eq!(r3.bottom, 900);
+    let ratio = (r3.right - r3.left) as f64 / (r3.bottom - r3.top - chrome_h) as f64;
+    assert!((ratio - 0.45).abs() < 0.01);
+}

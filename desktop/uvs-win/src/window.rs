@@ -46,20 +46,21 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE,
-    LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow, NCCALCSIZE_PARAMS, PostMessageW,
-    PostQuitMessage, PostThreadMessageW, RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER,
-    SM_CXSIZEFRAME, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, IsZoomed,
+    KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow,
+    NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
+    SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE,
+    WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -72,8 +73,13 @@ use crate::input::{
 
 const WM_UVS_WAKE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const MK_CONTROL: usize = 0x0008;
 const RESIZE_TIMER_ID: usize = 1;
 const RESIZE_DEBOUNCE_MS: u32 = 180;
+const PINCH_TIMER_ID: usize = 2;
+const PINCH_RELEASE_MS: u32 = 180;
+const POINTER_ID_PINCH_A: u64 = 10;
+const POINTER_ID_PINCH_B: u64 = 11;
 /// Sleek borderless top bezel (crisp UnstableVS logo + subtle status + tiny min/max/close).
 const TOP_BAR_DIP: i32 = 26;
 /// Compact bottom navigation bar.
@@ -212,6 +218,14 @@ enum WindowCmd {
     Shutdown,
 }
 
+struct WheelPinchState {
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    last_a: uvs_proto::Position,
+    last_b: uvs_proto::Position,
+}
+
 struct PerWindowState {
     id: u64,
     parent_hwnd: HWND,
@@ -230,6 +244,8 @@ struct PerWindowState {
     vid_h: u32,
     flex_display: bool,
     left_down: bool,
+    ctrl_drag_pinch: bool,
+    wheel_pinch: Option<WheelPinchState>,
     last_move_sent: Instant,
     bottom_swipe_start: Option<(i32, i32)>,
     top_swipe_start: Option<(i32, i32)>,
@@ -756,8 +772,18 @@ unsafe fn handle_cmd(
                 let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut PerWindowState;
                 if !ptr.is_null() {
                     let st = unsafe { &mut *ptr };
+                    let old_aspect = st.vid_w as f64 / st.vid_h.max(1) as f64;
                     st.vid_w = width.max(1);
                     st.vid_h = height.max(1);
+                    let new_aspect = st.vid_w as f64 / st.vid_h as f64;
+
+                    // If orientation/aspect ratio changed (e.g., portrait <-> landscape video) and
+                    // window is not maximized, smoothly snap the window to the exact new ratio!
+                    if (old_aspect - new_aspect).abs() > 0.05
+                        && !unsafe { IsZoomed(hwnd).as_bool() }
+                    {
+                        snap_window_to_video_ratio(hwnd, st);
+                    }
                 }
             }
         }
@@ -966,6 +992,8 @@ unsafe fn create_native_window(
         vid_h: cfg.video_height.max(1),
         flex_display: cfg.flex_display,
         left_down: false,
+        ctrl_drag_pinch: false,
+        wheel_pinch: None,
         last_move_sent: Instant::now(),
         bottom_swipe_start: None,
         top_swipe_start: None,
@@ -1375,6 +1403,14 @@ unsafe extern "system" fn parent_wnd_proc(
             unsafe { paint_chrome(hwnd, st) };
             LRESULT(0)
         }
+        WM_SIZING => {
+            if !unsafe { IsZoomed(hwnd).as_bool() } && lparam.0 != 0 {
+                let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+                let chrome_h = st.top_h + st.nav_h;
+                enforce_aspect_ratio(rect, wparam.0 as u32, st.vid_w, st.vid_h, chrome_h);
+            }
+            LRESULT(1)
+        }
         WM_SIZE => {
             if wparam.0 == SIZE_MINIMIZED as usize {
                 let _ = unsafe { KillTimer(Some(hwnd), RESIZE_TIMER_ID) };
@@ -1518,6 +1554,7 @@ unsafe extern "system" fn video_wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_LBUTTONDOWN => {
             let _ = unsafe { SetFocus(Some(st.parent_hwnd)) };
+            end_wheel_pinch(hwnd, st);
             let (x, y) = unpack_xy(lparam);
             st.edge_swipe_fired = false;
             st.bottom_swipe_start =
@@ -1529,22 +1566,44 @@ unsafe extern "system" fn video_wnd_proc(
             {
                 st.left_down = true;
                 unsafe { SetCapture(hwnd) };
-                let _ = st
-                    .event_tx
-                    .send(WindowEvent::Control(ControlMsg::InjectTouch {
-                        action: MotionAction::Down,
-                        pointer_id: POINTER_ID_MOUSE,
-                        position: pos,
-                        pressure: 1.0,
-                        action_button: BUTTON_PRIMARY,
-                        buttons: BUTTON_PRIMARY,
-                    }));
+                let ctrl_held = (current_android_meta() & AndroidMeta::CTRL_ON) != 0;
+                if ctrl_held {
+                    // Ctrl + Left-Drag: scrcpy-style 2-finger symmetric pinch-to-zoom & rotate!
+                    st.ctrl_drag_pinch = true;
+                    let mirror = mirror_pos_around_center(pos, st.vid_w, st.vid_h);
+                    send_finger_touch(st, MotionAction::Down, POINTER_ID_PINCH_A, pos);
+                    send_finger_touch(st, MotionAction::Down, POINTER_ID_PINCH_B, mirror);
+                } else {
+                    st.ctrl_drag_pinch = false;
+                    let _ = st
+                        .event_tx
+                        .send(WindowEvent::Control(ControlMsg::InjectTouch {
+                            action: MotionAction::Down,
+                            pointer_id: POINTER_ID_MOUSE,
+                            position: pos,
+                            pressure: 1.0,
+                            action_button: BUTTON_PRIMARY,
+                            buttons: BUTTON_PRIMARY,
+                        }));
+                }
             }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
             if st.left_down {
                 let (x, y) = unpack_xy(lparam);
+                if st.ctrl_drag_pinch {
+                    if st.last_move_sent.elapsed().as_millis() >= 15
+                        && let Some(pos) =
+                            map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+                    {
+                        st.last_move_sent = Instant::now();
+                        let mirror = mirror_pos_around_center(pos, st.vid_w, st.vid_h);
+                        send_finger_touch(st, MotionAction::Move, POINTER_ID_PINCH_A, pos);
+                        send_finger_touch(st, MotionAction::Move, POINTER_ID_PINCH_B, mirror);
+                    }
+                    return LRESULT(0);
+                }
                 if !st.edge_swipe_fired {
                     // Bottom edge swipe UP -> Home
                     if let Some((_sx, sy)) = st.bottom_swipe_start
@@ -1590,25 +1649,34 @@ unsafe extern "system" fn video_wnd_proc(
                 st.left_down = false;
                 st.bottom_swipe_start = None;
                 st.top_swipe_start = None;
+                let was_pinch = st.ctrl_drag_pinch;
+                st.ctrl_drag_pinch = false;
                 let was_gesture = st.edge_swipe_fired;
                 st.edge_swipe_fired = false;
                 let _ = unsafe { ReleaseCapture() };
-                if !was_gesture {
-                    let (x, y) = unpack_xy(lparam);
+                let (x, y) = unpack_xy(lparam);
+                if was_pinch {
                     if let Some(pos) =
                         map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
                     {
-                        let _ = st
-                            .event_tx
-                            .send(WindowEvent::Control(ControlMsg::InjectTouch {
-                                action: MotionAction::Up,
-                                pointer_id: POINTER_ID_MOUSE,
-                                position: pos,
-                                pressure: 0.0,
-                                action_button: BUTTON_PRIMARY,
-                                buttons: 0,
-                            }));
+                        let mirror = mirror_pos_around_center(pos, st.vid_w, st.vid_h);
+                        send_finger_touch(st, MotionAction::Up, POINTER_ID_PINCH_B, mirror);
+                        send_finger_touch(st, MotionAction::Up, POINTER_ID_PINCH_A, pos);
                     }
+                } else if !was_gesture
+                    && let Some(pos) =
+                        map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+                {
+                    let _ = st
+                        .event_tx
+                        .send(WindowEvent::Control(ControlMsg::InjectTouch {
+                            action: MotionAction::Up,
+                            pointer_id: POINTER_ID_MOUSE,
+                            position: pos,
+                            pressure: 0.0,
+                            action_button: BUTTON_PRIMARY,
+                            buttons: 0,
+                        }));
                 }
             }
             LRESULT(0)
@@ -1667,22 +1735,37 @@ unsafe extern "system" fn video_wnd_proc(
                 y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
             };
             let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+            let ctrl_wheel = msg == WM_MOUSEWHEEL
+                && (((wparam.0 & MK_CONTROL) != 0)
+                    || (current_android_meta() & AndroidMeta::CTRL_ON) != 0);
             if let Some(pos) =
                 map_client_to_video(pt.x, pt.y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
             {
-                let (hscroll, vscroll) = if msg == WM_MOUSEWHEEL {
-                    (0.0, delta)
+                if ctrl_wheel && delta.abs() > 0.001 {
+                    // Laptop 2-finger touchpad pinch (Windows sends MK_CONTROL + WM_MOUSEWHEEL)
+                    // AND mouse Ctrl+Scroll -> real 2-finger Android pinch-to-zoom!
+                    step_wheel_pinch(hwnd, st, pos, delta);
                 } else {
-                    (-delta, 0.0)
-                };
-                let _ = st
-                    .event_tx
-                    .send(WindowEvent::Control(ControlMsg::InjectScroll {
-                        position: pos,
-                        hscroll,
-                        vscroll,
-                        buttons: 0,
-                    }));
+                    let (hscroll, vscroll) = if msg == WM_MOUSEWHEEL {
+                        (0.0, delta)
+                    } else {
+                        (-delta, 0.0)
+                    };
+                    let _ = st
+                        .event_tx
+                        .send(WindowEvent::Control(ControlMsg::InjectScroll {
+                            position: pos,
+                            hscroll,
+                            vscroll,
+                            buttons: 0,
+                        }));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == PINCH_TIMER_ID {
+                end_wheel_pinch(hwnd, st);
             }
             LRESULT(0)
         }
@@ -1706,6 +1789,284 @@ fn cancel_touch(st: &PerWindowState, x: i32, y: i32) {
                 action_button: 0,
                 buttons: 0,
             }));
+    }
+}
+
+/// Lock the chromeless Win32 window resize `RECT` to the exact `vid_w : vid_h` video ratio
+/// (accounting for the top bezel + bottom nav bar height) so dragging any edge or corner
+/// never creates black bars or squashes the phone frame.
+pub fn enforce_aspect_ratio(rect: &mut RECT, edge: u32, vid_w: u32, vid_h: u32, chrome_h: i32) {
+    let vw = vid_w.max(1) as f64;
+    let vh = vid_h.max(1) as f64;
+    let aspect = vw / vh;
+    let chrome = chrome_h.max(0);
+
+    let cur_w = (rect.right - rect.left).max(1);
+    let cur_canvas_h = (rect.bottom - rect.top - chrome).max(1);
+
+    let min_canvas = 220i32;
+    let (min_w, min_ch) = if aspect < 1.0 {
+        (min_canvas, ((min_canvas as f64) / aspect).round() as i32)
+    } else {
+        (((min_canvas as f64) * aspect).round() as i32, min_canvas)
+    };
+
+    let (new_w, new_ch) = match edge {
+        WMSZ_LEFT | WMSZ_RIGHT => {
+            let w = cur_w.max(min_w);
+            let ch = ((w as f64) / aspect).round() as i32;
+            (w, ch.max(min_ch))
+        }
+        WMSZ_TOP | WMSZ_BOTTOM => {
+            let ch = cur_canvas_h.max(min_ch);
+            let w = ((ch as f64) * aspect).round() as i32;
+            (w.max(min_w), ch)
+        }
+        _ => {
+            let w_from_h = ((cur_canvas_h as f64) * aspect).round() as i32;
+            if (cur_w - w_from_h).abs() > 0 && cur_w as f64 / cur_canvas_h as f64 > aspect {
+                let w = cur_w.max(min_w);
+                let ch = ((w as f64) / aspect).round() as i32;
+                (w, ch.max(min_ch))
+            } else {
+                let ch = cur_canvas_h.max(min_ch);
+                let w = ((ch as f64) * aspect).round() as i32;
+                (w.max(min_w), ch)
+            }
+        }
+    };
+
+    let new_h = new_ch + chrome;
+    match edge {
+        WMSZ_LEFT => {
+            rect.left = rect.right - new_w;
+            rect.bottom = rect.top + new_h;
+        }
+        WMSZ_RIGHT => {
+            rect.right = rect.left + new_w;
+            rect.bottom = rect.top + new_h;
+        }
+        WMSZ_TOP => {
+            rect.top = rect.bottom - new_h;
+            rect.right = rect.left + new_w;
+        }
+        WMSZ_BOTTOM => {
+            rect.bottom = rect.top + new_h;
+            rect.right = rect.left + new_w;
+        }
+        WMSZ_TOPLEFT => {
+            rect.left = rect.right - new_w;
+            rect.top = rect.bottom - new_h;
+        }
+        WMSZ_TOPRIGHT => {
+            rect.right = rect.left + new_w;
+            rect.top = rect.bottom - new_h;
+        }
+        WMSZ_BOTTOMLEFT => {
+            rect.left = rect.right - new_w;
+            rect.bottom = rect.top + new_h;
+        }
+        WMSZ_BOTTOMRIGHT => {
+            rect.right = rect.left + new_w;
+            rect.bottom = rect.top + new_h;
+        }
+        _ => {
+            rect.right = rect.left + new_w;
+            rect.bottom = rect.top + new_h;
+        }
+    }
+}
+
+fn snap_window_to_video_ratio(hwnd: HWND, st: &PerWindowState) {
+    let mut cur = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut cur) }.is_err() {
+        return;
+    }
+    let mut wa = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut wa as *mut RECT as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    let wa_w = (wa.right - wa.left).max(400);
+    let wa_h = (wa.bottom - wa.top).max(400);
+    let chrome = st.top_h + st.nav_h;
+
+    let max_cw = ((wa_w as f64) * 0.85) as i32;
+    let max_ch = (((wa_h - chrome).max(240) as f64) * 0.88) as i32;
+
+    let old_cw = (cur.right - cur.left).max(220) as f64;
+    let old_ch = (cur.bottom - cur.top - chrome).max(220) as f64;
+    let area = old_cw * old_ch;
+    let aspect = st.vid_w as f64 / st.vid_h.max(1) as f64;
+
+    let mut cw = (area * aspect).sqrt().round() as i32;
+    let mut ch = (area / aspect).sqrt().round() as i32;
+    if cw > max_cw {
+        cw = max_cw;
+        ch = ((cw as f64) / aspect).round() as i32;
+    }
+    if ch > max_ch {
+        ch = max_ch;
+        cw = ((ch as f64) * aspect).round() as i32;
+    }
+    let new_w = cw.max(220);
+    let new_h = ch.max(220) + chrome;
+
+    let cx = (cur.left + cur.right) / 2;
+    let cy = (cur.top + cur.bottom) / 2;
+    let x = (cx - new_w / 2).clamp(wa.left, (wa.right - new_w).max(wa.left));
+    let y = (cy - new_h / 2).clamp(wa.top, (wa.bottom - new_h).max(wa.top));
+
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            new_w,
+            new_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn send_finger_touch(
+    st: &PerWindowState,
+    action: MotionAction,
+    pointer_id: u64,
+    pos: uvs_proto::Position,
+) {
+    let pressure = if action == MotionAction::Up || action == MotionAction::Cancel {
+        0.0
+    } else {
+        1.0
+    };
+    let _ = st
+        .event_tx
+        .send(WindowEvent::Control(ControlMsg::InjectTouch {
+            action,
+            pointer_id,
+            position: pos,
+            pressure,
+            action_button: 0,
+            buttons: 0,
+        }));
+}
+
+fn mirror_pos_around_center(
+    pos: uvs_proto::Position,
+    vid_w: u32,
+    vid_h: u32,
+) -> uvs_proto::Position {
+    let mx = (vid_w as i32 - pos.x).clamp(1, (vid_w as i32 - 1).max(1));
+    let my = (vid_h as i32 - pos.y).clamp(1, (vid_h as i32 - 1).max(1));
+    uvs_proto::Position {
+        x: mx,
+        y: my,
+        screen_size: pos.screen_size,
+    }
+}
+
+fn pinch_positions(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    vid_w: u32,
+    vid_h: u32,
+) -> (uvs_proto::Position, uvs_proto::Position) {
+    let d = radius * std::f32::consts::FRAC_1_SQRT_2;
+    let max_x = (vid_w as i32 - 2).max(2);
+    let max_y = (vid_h as i32 - 2).max(2);
+    let screen_size = uvs_proto::ScreenSize {
+        width: vid_w as u16,
+        height: vid_h as u16,
+    };
+    let a = uvs_proto::Position {
+        x: ((cx - d).round() as i32).clamp(2, max_x),
+        y: ((cy - d).round() as i32).clamp(2, max_y),
+        screen_size,
+    };
+    let b = uvs_proto::Position {
+        x: ((cx + d).round() as i32).clamp(2, max_x),
+        y: ((cy + d).round() as i32).clamp(2, max_y),
+        screen_size,
+    };
+    (a, b)
+}
+
+fn step_wheel_pinch(
+    video_hwnd: HWND,
+    st: &mut PerWindowState,
+    cursor_pos: uvs_proto::Position,
+    delta: f32,
+) {
+    let min_dim = st.vid_w.min(st.vid_h).max(100) as f32;
+    let min_r = (min_dim * 0.05).max(28.0);
+    let max_r = (min_dim * 0.44).max(min_r + 40.0);
+    let start_r = if delta > 0.0 {
+        min_dim * 0.16
+    } else {
+        min_dim * 0.36
+    };
+
+    let margin = min_dim * 0.14;
+    let cx = (cursor_pos.x as f32).clamp(margin, (st.vid_w as f32 - margin).max(margin));
+    let cy = (cursor_pos.y as f32).clamp(margin, (st.vid_h as f32 - margin).max(margin));
+
+    let need_reanchor = match &st.wheel_pinch {
+        None => true,
+        Some(p) => {
+            (p.cx - cx).hypot(p.cy - cy) > min_dim * 0.25
+                || (delta > 0.0 && p.radius >= max_r - 2.0)
+                || (delta < 0.0 && p.radius <= min_r + 2.0)
+        }
+    };
+    if need_reanchor {
+        if let Some(prev) = st.wheel_pinch.take() {
+            send_finger_touch(st, MotionAction::Up, POINTER_ID_PINCH_B, prev.last_b);
+            send_finger_touch(st, MotionAction::Up, POINTER_ID_PINCH_A, prev.last_a);
+        }
+        let (a0, b0) = pinch_positions(cx, cy, start_r, st.vid_w, st.vid_h);
+        send_finger_touch(st, MotionAction::Down, POINTER_ID_PINCH_A, a0);
+        send_finger_touch(st, MotionAction::Down, POINTER_ID_PINCH_B, b0);
+        st.wheel_pinch = Some(WheelPinchState {
+            cx,
+            cy,
+            radius: start_r,
+            last_a: a0,
+            last_b: b0,
+        });
+    }
+
+    if let Some(p) = &mut st.wheel_pinch {
+        let factor = (1.0 + delta.clamp(-3.0, 3.0) * 0.22).clamp(0.45, 1.85);
+        p.radius = (p.radius * factor).clamp(min_r, max_r);
+        let (a, b) = pinch_positions(p.cx, p.cy, p.radius, st.vid_w, st.vid_h);
+        p.last_a = a;
+        p.last_b = b;
+        send_finger_touch(st, MotionAction::Move, POINTER_ID_PINCH_A, a);
+        send_finger_touch(st, MotionAction::Move, POINTER_ID_PINCH_B, b);
+    }
+
+    unsafe {
+        SetTimer(Some(video_hwnd), PINCH_TIMER_ID, PINCH_RELEASE_MS, None);
+    }
+}
+
+fn end_wheel_pinch(video_hwnd: HWND, st: &mut PerWindowState) {
+    let _ = unsafe { KillTimer(Some(video_hwnd), PINCH_TIMER_ID) };
+    if let Some(prev) = st.wheel_pinch.take() {
+        send_finger_touch(st, MotionAction::Up, POINTER_ID_PINCH_B, prev.last_b);
+        send_finger_touch(st, MotionAction::Up, POINTER_ID_PINCH_A, prev.last_a);
     }
 }
 
