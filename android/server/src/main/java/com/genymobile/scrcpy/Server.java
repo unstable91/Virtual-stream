@@ -102,7 +102,10 @@ public final class Server {
 
         List<AsyncProcessor> asyncProcessors = new ArrayList<>();
 
-        DesktopConnection connection = DesktopConnection.open(scid, tunnelForward, video, audio, control, sendDummyByte);
+        int directTcpPort = options.getDirectTcpPort();
+        DesktopConnection connection = directTcpPort > 0
+                ? DesktopConnection.openTcp(directTcpPort, video, audio, control, sendDummyByte)
+                : DesktopConnection.open(scid, tunnelForward, video, audio, control, sendDummyByte);
         try {
             if (options.getSendDeviceMeta()) {
                 connection.sendDeviceMeta(Device.getDeviceName());

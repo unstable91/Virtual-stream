@@ -9,7 +9,7 @@ pub mod renderer;
 pub use audio::AudioPlayer;
 pub use d3d::D3DContext;
 pub use decoder::{DecodedFrame, VideoDecoder};
-pub use renderer::{RenderStats, VideoRenderer};
+pub use renderer::{HighResPacer, RenderStats, VideoRenderer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {

@@ -98,7 +98,8 @@ impl GuiState {
 
     fn resolution_dims(&self) -> (u32, u32, u32) {
         if self.config.resolution_preset == "1080p" {
-            (1088, 2400, 440)
+            // Stay <= 2176px height (MediaTek C2MtkVenc hardware encoder limit).
+            (960, 2112, 400)
         } else {
             (720, 1600, 300)
         }

@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use tracing::debug;
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob};
 use windows::Win32::Graphics::Direct3D11::{
@@ -24,10 +24,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     DXGI_FEATURE_PRESENT_ALLOW_TEARING, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
     DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
-    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory5, IDXGISwapChain1, IDXGISwapChain2,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory5, IDXGISwapChain1,
 };
-use windows::Win32::System::Threading::WaitForSingleObjectEx;
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+    WaitForSingleObject,
+};
 use windows::core::{Interface, s};
 
 use crate::MediaError;
@@ -89,7 +91,6 @@ pub struct RenderStats {
 enum RenderTarget {
     SwapChain {
         swapchain: IDXGISwapChain1,
-        waitable: HANDLE,
         allow_tearing: bool,
         rtv: Option<ID3D11RenderTargetView>,
     },
@@ -151,10 +152,11 @@ impl VideoRenderer {
                 })
                 .unwrap_or(false);
 
-            let mut sc_flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32;
-            if allow_tearing {
-                sc_flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32;
-            }
+            let sc_flags = if allow_tearing {
+                DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32
+            } else {
+                0
+            };
 
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: win_w,
@@ -181,16 +183,12 @@ impl VideoRenderer {
                 None,
             )?;
 
-            let sc2: IDXGISwapChain2 = swapchain.cast()?;
-            sc2.SetMaximumFrameLatency(1)?;
-            let waitable = sc2.GetFrameLatencyWaitableObject();
             let rtv = create_swapchain_rtv(&d3d, &swapchain)?;
 
             Self::finish_init(
                 d3d,
                 RenderTarget::SwapChain {
                     swapchain,
-                    waitable,
                     allow_tearing,
                     rtv: Some(rtv),
                 },
@@ -332,10 +330,9 @@ impl VideoRenderer {
                 self.d3d.context.OMSetRenderTargets(None, None);
                 *rtv = None;
                 let flags = if *allow_tearing {
-                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
-                        | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+                    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
                 } else {
-                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+                    windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0)
                 };
                 swapchain.ResizeBuffers(0, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags)?;
                 *rtv = Some(create_swapchain_rtv(&self.d3d, swapchain)?);
@@ -471,10 +468,6 @@ impl VideoRenderer {
         };
 
         unsafe {
-            if let RenderTarget::SwapChain { waitable, .. } = &self.target {
-                let _ = WaitForSingleObjectEx(*waitable, 16, true);
-            }
-
             let rtv_ref = match &self.target {
                 RenderTarget::SwapChain { rtv, .. } => rtv.as_ref().unwrap(),
                 RenderTarget::Offscreen { rtv, .. } => rtv,
@@ -718,4 +711,58 @@ unsafe fn compile_shader(src: &str, entry: &str, target: &str) -> Result<ID3DBlo
         )));
     }
     code.ok_or_else(|| MediaError::D3D("D3DCompile returned null blob".into()))
+}
+
+/// Sub-millisecond Windows 10/11 waitable timer for smooth 60 FPS burst pacing with 0% CPU spin.
+pub struct HighResPacer {
+    handle: Option<HANDLE>,
+}
+
+impl HighResPacer {
+    pub fn new() -> Self {
+        const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                windows::core::PCWSTR::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+            .ok()
+        };
+        Self { handle }
+    }
+
+    pub fn sleep(&self, dur: std::time::Duration) {
+        if dur.is_zero() {
+            return;
+        }
+        if let Some(h) = self.handle {
+            // Negative relative time in 100-nanosecond intervals.
+            let ticks_100ns = -((dur.as_nanos() / 100).max(1) as i64);
+            unsafe {
+                if SetWaitableTimer(h, &ticks_100ns, 0, None, None, false).is_ok() {
+                    let _ = WaitForSingleObject(h, INFINITE);
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(dur);
+    }
+}
+
+impl Default for HighResPacer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for HighResPacer {
+    fn drop(&mut self) {
+        if let Some(h) = self.handle.take() {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
 }

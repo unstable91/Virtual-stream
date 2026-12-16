@@ -83,6 +83,8 @@ public class Options {
     private boolean listApps;
     // UnstableVS: emit structured launchable app records with 96x96 PNG icons (or "meta" without icons)
     private String listAppsWithIcons;
+    // UnstableVS: optional direct TCP port bypassing adbd/adb.exe tunnel for low-jitter 60 FPS Wi-Fi streaming
+    private int directTcpPort;
 
     // Options not used by the scrcpy client, but useful to use scrcpy-server directly
     private boolean sendDeviceMeta = true; // send device name and size
@@ -312,6 +314,10 @@ public class Options {
 
     public String getListAppsWithIcons() {
         return listAppsWithIcons;
+    }
+
+    public int getDirectTcpPort() {
+        return directTcpPort;
     }
 
     public boolean getSendDeviceMeta() {
@@ -580,6 +586,9 @@ public class Options {
                     break;
                 case "send_stream_meta":
                     options.sendStreamMeta = Boolean.parseBoolean(value);
+                    break;
+                case "direct_tcp_port":
+                    options.directTcpPort = Integer.parseInt(value);
                     break;
                 case "raw_stream":
                     boolean rawStream = Boolean.parseBoolean(value);

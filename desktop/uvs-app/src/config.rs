@@ -69,7 +69,7 @@ fn default_codec() -> String {
 }
 
 fn default_bitrate() -> u32 {
-    6_000_000
+    4_000_000
 }
 
 fn default_max_fps() -> u32 {

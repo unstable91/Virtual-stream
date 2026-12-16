@@ -7,10 +7,14 @@ import com.genymobile.scrcpy.util.StringUtils;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.os.ParcelFileDescriptor;
 
 import java.io.Closeable;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 public final class DesktopConnection implements Closeable {
@@ -21,24 +25,59 @@ public final class DesktopConnection implements Closeable {
     private static final String SOCKET_NAME_PREFIX = "uvs";
 
     private static final int SEND_TIMEOUT_MS = 10000;
+    private static final int TCP_ACCEPT_TIMEOUT_MS = 15000;
+    // DSCP AF41 (0x88 = WMM AC_VI Video) so Android Wi-Fi drivers prioritize video frames over bulk traffic
+    private static final int DSCP_VIDEO = 0x88;
+    // DSCP EF (0xB8 = WMM AC_VO Voice) for ultra-low-latency audio and touch/key control
+    private static final int DSCP_INTERACTIVE = 0xB8;
 
     private final LocalSocket videoSocket;
+    private final Socket videoTcpSocket;
+    @SuppressWarnings("unused")
+    private final ParcelFileDescriptor videoPfd;
     private final FileDescriptor videoFd;
 
     private final LocalSocket audioSocket;
+    private final Socket audioTcpSocket;
+    @SuppressWarnings("unused")
+    private final ParcelFileDescriptor audioPfd;
     private final FileDescriptor audioFd;
 
     private final LocalSocket controlSocket;
+    private final Socket controlTcpSocket;
     private final ControlChannel controlChannel;
 
     private DesktopConnection(LocalSocket videoSocket, LocalSocket audioSocket, LocalSocket controlSocket) throws IOException {
         this.videoSocket = videoSocket;
+        this.videoTcpSocket = null;
+        this.videoPfd = null;
         this.audioSocket = audioSocket;
+        this.audioTcpSocket = null;
+        this.audioPfd = null;
         this.controlSocket = controlSocket;
+        this.controlTcpSocket = null;
 
         videoFd = videoSocket != null ? videoSocket.getFileDescriptor() : null;
         audioFd = audioSocket != null ? audioSocket.getFileDescriptor() : null;
         controlChannel = controlSocket != null ? new ControlChannel(controlSocket) : null;
+    }
+
+    private DesktopConnection(Socket videoTcpSocket, Socket audioTcpSocket, Socket controlTcpSocket) throws IOException {
+        this.videoSocket = null;
+        this.videoTcpSocket = videoTcpSocket;
+        this.videoPfd = videoTcpSocket != null ? ParcelFileDescriptor.fromSocket(videoTcpSocket) : null;
+        this.videoFd = this.videoPfd != null ? this.videoPfd.getFileDescriptor() : null;
+
+        this.audioSocket = null;
+        this.audioTcpSocket = audioTcpSocket;
+        this.audioPfd = audioTcpSocket != null ? ParcelFileDescriptor.fromSocket(audioTcpSocket) : null;
+        this.audioFd = this.audioPfd != null ? this.audioPfd.getFileDescriptor() : null;
+
+        this.controlSocket = null;
+        this.controlTcpSocket = controlTcpSocket;
+        this.controlChannel = controlTcpSocket != null
+                ? new ControlChannel(controlTcpSocket.getInputStream(), controlTcpSocket.getOutputStream())
+                : null;
     }
 
     private static LocalSocket connect(String abstractName) throws IOException {
@@ -126,14 +165,88 @@ public final class DesktopConnection implements Closeable {
         return new DesktopConnection(videoSocket, audioSocket, controlSocket);
     }
 
-    private LocalSocket getFirstSocket() {
-        if (videoSocket != null) {
-            return videoSocket;
+    private static void tuneTcpSocket(Socket socket, int trafficClass, int sendBufBytes, boolean setTimeout) throws IOException {
+        socket.setTcpNoDelay(true);
+        try {
+            socket.setTrafficClass(trafficClass);
+        } catch (IOException | IllegalArgumentException ignored) {
+            // Optional QoS marking; ignore if disallowed by kernel policy
         }
-        if (audioSocket != null) {
-            return audioSocket;
+        try {
+            socket.setSendBufferSize(sendBufBytes);
+        } catch (IOException ignored) {
+            // Best-effort buffer sizing
         }
-        return controlSocket;
+        if (setTimeout) {
+            socket.setSoTimeout(SEND_TIMEOUT_MS);
+        }
+    }
+
+    public static DesktopConnection openTcp(int tcpPort, boolean video, boolean audio, boolean control, boolean sendDummyByte)
+            throws IOException {
+        Socket videoTcp = null;
+        Socket audioTcp = null;
+        Socket controlTcp = null;
+        try {
+            try (ServerSocket serverSocket = new ServerSocket()) {
+                serverSocket.setReuseAddress(true);
+                serverSocket.setSoTimeout(TCP_ACCEPT_TIMEOUT_MS);
+                serverSocket.bind(new InetSocketAddress(tcpPort));
+
+                if (video) {
+                    videoTcp = serverSocket.accept();
+                    tuneTcpSocket(videoTcp, DSCP_VIDEO, 256 * 1024, true);
+                    if (sendDummyByte) {
+                        videoTcp.getOutputStream().write(0);
+                        sendDummyByte = false;
+                    }
+                }
+                if (audio) {
+                    audioTcp = serverSocket.accept();
+                    tuneTcpSocket(audioTcp, DSCP_INTERACTIVE, 64 * 1024, true);
+                    if (sendDummyByte) {
+                        audioTcp.getOutputStream().write(0);
+                        sendDummyByte = false;
+                    }
+                }
+                if (control) {
+                    controlTcp = serverSocket.accept();
+                    tuneTcpSocket(controlTcp, DSCP_INTERACTIVE, 64 * 1024, false);
+                    if (sendDummyByte) {
+                        controlTcp.getOutputStream().write(0);
+                        sendDummyByte = false;
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            if (videoTcp != null) {
+                videoTcp.close();
+            }
+            if (audioTcp != null) {
+                audioTcp.close();
+            }
+            if (controlTcp != null) {
+                controlTcp.close();
+            }
+            throw e;
+        }
+        return new DesktopConnection(videoTcp, audioTcp, controlTcp);
+    }
+
+    private FileDescriptor getFirstFileDescriptor() {
+        if (videoFd != null) {
+            return videoFd;
+        }
+        if (audioFd != null) {
+            return audioFd;
+        }
+        if (controlSocket != null) {
+            return controlSocket.getFileDescriptor();
+        }
+        if (controlTcpSocket != null) {
+            return ParcelFileDescriptor.fromSocket(controlTcpSocket).getFileDescriptor();
+        }
+        return null;
     }
 
     public void shutdown() throws IOException {
@@ -141,13 +254,37 @@ public final class DesktopConnection implements Closeable {
             videoSocket.shutdownInput();
             videoSocket.shutdownOutput();
         }
+        if (videoTcpSocket != null) {
+            try {
+                videoTcpSocket.shutdownInput();
+                videoTcpSocket.shutdownOutput();
+            } catch (IOException ignored) {
+                // Already closed
+            }
+        }
         if (audioSocket != null) {
             audioSocket.shutdownInput();
             audioSocket.shutdownOutput();
         }
+        if (audioTcpSocket != null) {
+            try {
+                audioTcpSocket.shutdownInput();
+                audioTcpSocket.shutdownOutput();
+            } catch (IOException ignored) {
+                // Already closed
+            }
+        }
         if (controlSocket != null) {
             controlSocket.shutdownInput();
             controlSocket.shutdownOutput();
+        }
+        if (controlTcpSocket != null) {
+            try {
+                controlTcpSocket.shutdownInput();
+                controlTcpSocket.shutdownOutput();
+            } catch (IOException ignored) {
+                // Already closed
+            }
         }
     }
 
@@ -155,11 +292,20 @@ public final class DesktopConnection implements Closeable {
         if (videoSocket != null) {
             videoSocket.close();
         }
+        if (videoTcpSocket != null) {
+            videoTcpSocket.close();
+        }
         if (audioSocket != null) {
             audioSocket.close();
         }
+        if (audioTcpSocket != null) {
+            audioTcpSocket.close();
+        }
         if (controlSocket != null) {
             controlSocket.close();
+        }
+        if (controlTcpSocket != null) {
+            controlTcpSocket.close();
         }
     }
 
@@ -171,7 +317,7 @@ public final class DesktopConnection implements Closeable {
         System.arraycopy(deviceNameBytes, 0, buffer, 0, len);
         // byte[] are always 0-initialized in java, no need to set '\0' explicitly
 
-        FileDescriptor fd = getFirstSocket().getFileDescriptor();
+        FileDescriptor fd = getFirstFileDescriptor();
         IO.writeFully(fd, buffer, 0, buffer.length);
     }
 

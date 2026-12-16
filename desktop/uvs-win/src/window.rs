@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
@@ -228,6 +229,7 @@ struct PerWindowState {
     vid_h: u32,
     flex_display: bool,
     left_down: bool,
+    last_move_sent: Instant,
     bottom_swipe_start: Option<(i32, i32)>,
     top_swipe_start: Option<(i32, i32)>,
     edge_swipe_fired: bool,
@@ -948,6 +950,7 @@ unsafe fn create_native_window(
         vid_h: cfg.video_height.max(1),
         flex_display: cfg.flex_display,
         left_down: false,
+        last_move_sent: Instant::now(),
         bottom_swipe_start: None,
         top_swipe_start: None,
         edge_swipe_fired: false,
@@ -1481,9 +1484,11 @@ unsafe extern "system" fn video_wnd_proc(
                     }
                 }
                 if !st.edge_swipe_fired
+                    && st.last_move_sent.elapsed().as_millis() >= 15
                     && let Some(pos) =
                         map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
                 {
+                    st.last_move_sent = Instant::now();
                     let _ = st
                         .event_tx
                         .send(WindowEvent::Control(ControlMsg::InjectTouch {

@@ -82,8 +82,11 @@ pub struct ServerArgs {
     pub vd_destroy_content: bool,
     pub vd_system_decorations: bool,
     pub min_size_alignment: u32,
+    pub keep_active: bool,
     pub display_ime_policy: Option<DisplayImePolicy>,
     pub tunnel_forward: bool,
+    /// Optional direct TCP port on the Android device (bypasses `adb forward` for wireless devices).
+    pub direct_tcp_port: Option<u16>,
     pub cleanup: bool,
     pub power_on: bool,
     pub power_off_on_close: bool,
@@ -100,18 +103,24 @@ impl ServerArgs {
             control: true,
             video_codec: VideoCodecArg::H264,
             audio_codec: AudioCodecArg::Opus,
-            video_bit_rate: 6_000_000,
+            video_bit_rate: 4_000_000,
             max_fps: Some(60),
             video_encoder: None,
-            video_codec_options: Some("i-frame-interval=2,low-latency=1".to_string()),
+            // i-frame-interval=10 avoids keyframe Wi-Fi spikes; operating-rate=120 locks MTK VPU clocks;
+            // max-bframes=0 + CBR (bitrate-mode=2) eliminate B-frame reordering & bitrate surges (~60 fps steady).
+            video_codec_options: Some(
+                "i-frame-interval=10,operating-rate=120,max-bframes=0,bitrate-mode=2".to_string(),
+            ),
             new_display: Some((align16(width), align16(height), dpi)),
             flex_display: true,
             vd_name: "UnstableVS".to_string(),
             vd_destroy_content: true,
             vd_system_decorations: true,
             min_size_alignment: 16,
+            keep_active: true,
             display_ime_policy: Some(DisplayImePolicy::Hide),
             tunnel_forward: true,
+            direct_tcp_port: None,
             cleanup: true,
             power_on: false,
             power_off_on_close: false,
@@ -155,6 +164,10 @@ impl ServerArgs {
                 "vd_system_decorations={}",
                 self.vd_system_decorations
             ));
+            args.push(format!("keep_active={}", self.keep_active));
+        }
+        if let Some(port) = self.direct_tcp_port {
+            args.push(format!("direct_tcp_port={port}"));
         }
         if let Some(ime) = self.display_ime_policy {
             args.push(format!("display_ime_policy={}", ime.as_str()));

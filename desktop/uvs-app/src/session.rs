@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 use uvs_adb::discovery::{DiscoveryHandle, ServiceKind};
 use uvs_adb::protocol::{ShellPacket, detect_windows_gateway_ips, probe_tcp_endpoint};
 use uvs_adb::{AdbClient, DeviceInfo, DeviceState};
-use uvs_media::{AudioPlayer, D3DContext, DecodedFrame, VideoDecoder, VideoRenderer};
+use uvs_media::{AudioPlayer, D3DContext, DecodedFrame, HighResPacer, VideoDecoder, VideoRenderer};
 use uvs_proto::device_msg::parse_device_msg;
 use uvs_proto::media::{CodecId, DEVICE_NAME_FIELD_LEN, FrameHeader, parse_device_name};
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg, align16};
@@ -333,27 +333,81 @@ struct ActiveTransport {
     shell_task: tokio::task::JoinHandle<()>,
 }
 
+/// Extract IPv4 host from a wireless ADB serial like `10.50.26.26:5555`.
+fn parse_wireless_ip(serial: &str) -> Option<String> {
+    let (host, port_str) = serial.rsplit_once(':')?;
+    if port_str.parse::<u16>().is_err() {
+        return None;
+    }
+    let ip: std::net::Ipv4Addr = host.parse().ok()?;
+    Some(ip.to_string())
+}
+
 async fn start_server_transport(
     adb: &AdbClient,
     serial: &str,
     opts: &LaunchOptions,
     with_audio: bool,
 ) -> Result<ActiveTransport> {
+    let try_direct =
+        std::env::var("UVS_DISABLE_DIRECT_TCP").is_err() && parse_wireless_ip(serial).is_some();
+    if try_direct {
+        match start_server_transport_inner(adb, serial, opts, with_audio, true).await {
+            Ok(tr) => return Ok(tr),
+            Err(e) => {
+                warn!(
+                    serial,
+                    error = %e,
+                    "Direct TCP wireless connect failed; falling back to ADB forward tunnel"
+                );
+            }
+        }
+    }
+    start_server_transport_inner(adb, serial, opts, with_audio, false).await
+}
+
+async fn start_server_transport_inner(
+    adb: &AdbClient,
+    serial: &str,
+    opts: &LaunchOptions,
+    with_audio: bool,
+    allow_direct_tcp: bool,
+) -> Result<ActiveTransport> {
     ensure_server_deployed(adb, serial).await?;
 
     let scid: u32 = rand::rng().random_range(1..0x7fff_ffff);
-    let remote = format!("localabstract:{}", socket_name(Some(scid)));
-    let local_port = adb
-        .forward_ephemeral(serial, &remote)
-        .await
-        .context("adb forward")?;
-    debug!(serial, local_port, %remote, "Established ADB forward");
+    let direct_target = if allow_direct_tcp {
+        parse_wireless_ip(serial).map(|ip| (ip, rand::rng().random_range(27200u16..27950u16)))
+    } else {
+        None
+    };
+
+    let (local_port, connect_addr, direct_tcp_port) = if let Some((ip, port)) = direct_target {
+        info!(serial, addr = %format!("{ip}:{port}"), "Using Direct TCP wireless transport (bypassing ADB tunnel)");
+        (0u16, format!("{ip}:{port}"), Some(port))
+    } else {
+        let remote = format!("localabstract:{}", socket_name(Some(scid)));
+        let lp = adb
+            .forward_ephemeral(serial, &remote)
+            .await
+            .context("adb forward")?;
+        debug!(serial, local_port = lp, %remote, "Established ADB forward");
+        (lp, format!("127.0.0.1:{lp}"), None)
+    };
 
     let mut sargs = ServerArgs::for_virtual_app(scid, opts.width, opts.height, opts.dpi);
     sargs.video_codec = opts.codec;
     sargs.video_bit_rate = opts.bit_rate;
     sargs.max_fps = Some(opts.max_fps);
     sargs.video_encoder = opts.video_encoder.clone();
+    sargs.direct_tcp_port = direct_tcp_port;
+    if let Ok(override_opts) = std::env::var("UVS_CODEC_OPTS") {
+        sargs.video_codec_options = if override_opts.is_empty() || override_opts == "none" {
+            None
+        } else {
+            Some(override_opts)
+        };
+    }
     sargs.audio = with_audio;
     sargs.cleanup = false;
 
@@ -405,7 +459,7 @@ async fn start_server_transport(
     });
 
     // Connect video socket with retry + 1-byte dummy handshake.
-    let addr = format!("127.0.0.1:{local_port}");
+    let addr = connect_addr;
     let mut video_stream = None;
     for attempt in 0..40 {
         if let Ok(mut s) = TcpStream::connect(&addr).await {
@@ -418,7 +472,9 @@ async fn start_server_transport(
                 }
                 _ => {
                     if attempt == 39 {
-                        let _ = adb.kill_forward(serial, local_port).await;
+                        if local_port != 0 {
+                            let _ = adb.kill_forward(serial, local_port).await;
+                        }
                         shell_task.abort();
                         bail!("Timed out waiting for uvs-server video handshake on {addr}");
                     }
@@ -459,7 +515,9 @@ async fn start_server_transport(
         .context("read video codec id")?;
     let video_codec = CodecId::from_be_bytes(vcodec_buf)?;
     if matches!(video_codec, CodecId::Disabled | CodecId::ConfigError) {
-        let _ = adb.kill_forward(serial, local_port).await;
+        if local_port != 0 {
+            let _ = adb.kill_forward(serial, local_port).await;
+        }
         shell_task.abort();
         bail!("Server aborted video stream ({video_codec:?})");
     }
@@ -630,7 +688,7 @@ async fn run_window_session_inner(
             .ok();
     }
 
-    let (render_tx, render_rx) = bounded::<RenderMsg>(4);
+    let (render_tx, render_rx) = bounded::<RenderMsg>(8);
     let render_win = win.clone();
     let hud_enabled = opts.debug_hud;
     let hud_base_title = base_title.clone();
@@ -761,7 +819,9 @@ async fn run_window_session_inner(
             t.abort();
         }
         shell_task.abort();
-        let _ = adb.kill_forward(&active_serial, local_port).await;
+        if local_port != 0 {
+            let _ = adb.kill_forward(&active_serial, local_port).await;
+        }
 
         if user_closed || closed_flag.load(Ordering::SeqCst) {
             break;
@@ -896,8 +956,10 @@ fn run_render_loop(
         }
     };
 
+    let pacer = HighResPacer::new();
     let mut cur_w = init_w;
     let mut cur_h = init_h;
+    let mut last_present = Instant::now() - Duration::from_millis(20);
     let mut last_hud = Instant::now();
     let mut frames_in_window = 0u64;
     let mut bytes_in_window = 0usize;
@@ -926,30 +988,49 @@ fn run_render_loop(
                 mut decode_us,
                 mut bytes,
             } => {
-                // Drain any queued newer frames so Wi-Fi bursts never build up lag!
+                // Keep normal 3-4 frame 5 GHz Wi-Fi A-MPDU bursts intact so every unique frame
+                // reaches the monitor; only shed oldest frames if backlog exceeds 4 frames (~66 ms).
                 let mut stop_after = false;
-                while let Ok(next) = rx.try_recv() {
-                    match next {
-                        RenderMsg::Stop => {
+                while rx.len() > 4 {
+                    match rx.try_recv() {
+                        Ok(RenderMsg::Stop) => {
                             stop_after = true;
                             break;
                         }
-                        RenderMsg::Resize => {}
-                        RenderMsg::Frame {
+                        Ok(RenderMsg::Resize) => {}
+                        Ok(RenderMsg::Frame {
                             frame: nf,
                             received_at: nt,
                             decode_us: nd,
                             bytes: nb,
-                        } => {
+                        }) => {
                             bytes += nb;
                             frame = nf;
                             received_at = nt;
                             decode_us = nd;
                         }
+                        Err(_) => break,
                     }
                 }
                 if stop_after {
                     break;
+                }
+
+                // Adaptive burst pacer:
+                // - Single live frame (rx empty): present immediately (0 ms added input latency).
+                // - Queued Wi-Fi burst (rx non-empty): pace consecutive frames evenly across
+                //   monitor refreshes (~14.5 ms, tightening to ~12 ms when 3+ frames queued) so
+                //   3-4 burst frames render as silky 60 FPS instead of overwriting each other.
+                let queued = rx.len();
+                if queued > 0 {
+                    let pace = if queued >= 3 {
+                        Duration::from_micros(12_000)
+                    } else {
+                        Duration::from_micros(14_500)
+                    };
+                    if let Some(rem) = pace.checked_sub(last_present.elapsed()) {
+                        pacer.sleep(rem);
+                    }
                 }
 
                 sync_size(&mut renderer, &mut cur_w, &mut cur_h);
@@ -961,6 +1042,7 @@ fn run_render_loop(
                     warn!(error = %e, "Render error");
                     continue;
                 }
+                last_present = Instant::now();
                 frames_in_window += 1;
                 bytes_in_window += bytes;
                 if hud_enabled && last_hud.elapsed() >= Duration::from_millis(500) {
@@ -1021,7 +1103,13 @@ async fn run_audio_pump(codec: CodecId, mut stream: TcpStream) {
 /// Headless device benchmark: decodes `target_frames` frames via D3D11VA + offscreen D3D11 render.
 pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usize) -> Result<()> {
     let dev = resolve_device(adb, opts.serial.as_deref()).await?;
-    let mut transport = start_server_transport(adb, &dev.serial, &opts, false).await?;
+    let with_audio = std::env::var("UVS_BENCH_AUDIO").is_ok();
+    let mut transport = start_server_transport(adb, &dev.serial, &opts, with_audio).await?;
+    let audio_task = transport.audio_stream.take().map(|(acodec, astream)| {
+        tokio::spawn(async move {
+            run_audio_pump(acodec, astream).await;
+        })
+    });
 
     if let Some(pkg) = &opts.package {
         let start_bytes = ControlMsg::StartApp(pkg.clone()).to_bytes();
@@ -1036,16 +1124,64 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
         VideoRenderer::new_offscreen(d3d, transport.initial_width, transport.initial_height)?;
 
     let mut latencies_us = Vec::with_capacity(target_frames);
+    let mut arrival_times = Vec::with_capacity(target_frames);
+    let mut pts_list_us: Vec<u64> = Vec::with_capacity(target_frames);
+    let mut pkt_sizes: Vec<usize> = Vec::with_capacity(target_frames);
+    let mut key_frames = 0usize;
     let mut hw_frames = 0usize;
     let mut total_bytes = 0usize;
     let t_start = Instant::now();
     let mut hdr = [0u8; 12];
-    let mut idle_ticks = 0u32;
     let mut ctrl = transport.control_stream;
-    let mut vstream = transport.video_stream;
+    let mut vstream = BufReader::with_capacity(64 * 1024, transport.video_stream);
+
+    // Drive continuous 60 Hz touch-drag motion so Android actually renders 60 fps during bench.
+    let w_u16 = transport.initial_width as u16;
+    let h_u16 = transport.initial_height as u16;
+    let cx = (transport.initial_width / 2) as i32;
+    let drag_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let mut tick = 0u32;
+        let mut interval = tokio::time::interval(Duration::from_millis(16));
+        loop {
+            interval.tick().await;
+            let phase = (tick % 40) as f32 / 40.0;
+            let dy = ((phase * std::f32::consts::TAU).sin() * 250.0) as i32;
+            let y = ((h_u16 as i32) / 2 + dy).clamp(100, h_u16 as i32 - 100);
+            let action = if tick == 0 {
+                uvs_proto::MotionAction::Down
+            } else {
+                uvs_proto::MotionAction::Move
+            };
+            let msg = ControlMsg::InjectTouch {
+                action,
+                pointer_id: uvs_proto::POINTER_ID_MOUSE,
+                position: uvs_proto::Position {
+                    x: cx,
+                    y,
+                    screen_size: uvs_proto::ScreenSize {
+                        width: w_u16,
+                        height: h_u16,
+                    },
+                },
+                pressure: 1.0,
+                action_button: if tick == 0 {
+                    uvs_proto::BUTTON_PRIMARY
+                } else {
+                    0
+                },
+                buttons: uvs_proto::BUTTON_PRIMARY,
+            }
+            .to_bytes();
+            if ctrl.write_all(&msg).await.is_err() {
+                break;
+            }
+            tick = tick.wrapping_add(1);
+        }
+    });
 
     while latencies_us.len() < target_frames {
-        match tokio::time::timeout(Duration::from_millis(500), vstream.read_exact(&mut hdr)).await {
+        match tokio::time::timeout(Duration::from_secs(3), vstream.read_exact(&mut hdr)).await {
             Ok(Ok(_)) => {
                 let recv_at = Instant::now();
                 match FrameHeader::parse(&hdr) {
@@ -1058,6 +1194,9 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
                             vstream.read_exact(&mut payload).await?;
                         }
                         total_bytes += payload.len();
+                        if p.key_frame {
+                            key_frames += 1;
+                        }
                         let frames = decoder.decode_packet(&payload, p.config, p.pts_us)?;
                         for f in &frames {
                             if matches!(f, DecodedFrame::D3D11 { .. }) {
@@ -1065,6 +1204,11 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
                             }
                             renderer.render(f)?;
                             latencies_us.push(recv_at.elapsed().as_micros() as u64);
+                            arrival_times.push(recv_at);
+                            if let Some(pts) = p.pts_us {
+                                pts_list_us.push(pts);
+                            }
+                            pkt_sizes.push(payload.len());
                             if latencies_us.len() >= target_frames {
                                 break;
                             }
@@ -1077,41 +1221,79 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
                 break;
             }
             Err(_) => {
-                idle_ticks += 1;
-                if idle_ticks > 20 {
-                    warn!(
-                        "Stream stalled with static UI after {} frames",
-                        latencies_us.len()
-                    );
-                    break;
-                }
-                let scroll = ControlMsg::InjectScroll {
-                    position: uvs_proto::Position {
-                        x: (transport.initial_width / 2) as i32,
-                        y: (transport.initial_height / 2) as i32,
-                        screen_size: uvs_proto::ScreenSize {
-                            width: transport.initial_width as u16,
-                            height: transport.initial_height as u16,
-                        },
-                    },
-                    hscroll: 0.0,
-                    vscroll: if idle_ticks.is_multiple_of(2) {
-                        -2.0
-                    } else {
-                        2.0
-                    },
-                    buttons: 0,
-                }
-                .to_bytes();
-                let _ = ctrl.write_all(&scroll).await;
+                warn!("Bench read timeout after {} frames", latencies_us.len());
+                break;
             }
         }
     }
+    drag_task.abort();
+    if let Some(t) = audio_task {
+        t.abort();
+    }
+
+    let steady_fps = if arrival_times.len() > 20 {
+        let mid = arrival_times.len() / 3;
+        let span = arrival_times
+            .last()
+            .unwrap()
+            .duration_since(arrival_times[mid])
+            .as_secs_f64()
+            .max(0.001);
+        (arrival_times.len() - 1 - mid) as f64 / span
+    } else {
+        0.0
+    };
+    let pts_steady_fps = if pts_list_us.len() > 20 {
+        let mid = pts_list_us.len() / 3;
+        let span = (pts_list_us.last().unwrap().saturating_sub(pts_list_us[mid])) as f64 / 1e6;
+        if span > 0.001 {
+            (pts_list_us.len() - 1 - mid) as f64 / span
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let mut deltas_ms: Vec<f64> = arrival_times
+        .windows(2)
+        .map(|w| w[1].duration_since(w[0]).as_secs_f64() * 1000.0)
+        .collect();
+    let mut pts_deltas_ms: Vec<f64> = pts_list_us
+        .windows(2)
+        .map(|w| w[1].saturating_sub(w[0]) as f64 / 1000.0)
+        .collect();
+    // Skip first 20 frames (initial app start settle) for steady-state gap analysis
+    let skip = (deltas_ms.len() / 5).min(30);
+    let mut steady_arr = deltas_ms[skip..].to_vec();
+    let mut steady_pts = if pts_deltas_ms.len() > skip {
+        pts_deltas_ms[skip..].to_vec()
+    } else {
+        pts_deltas_ms.clone()
+    };
+    deltas_ms.sort_by(|a, b| a.total_cmp(b));
+    pts_deltas_ms.sort_by(|a, b| a.total_cmp(b));
+    steady_arr.sort_by(|a, b| a.total_cmp(b));
+    steady_pts.sort_by(|a, b| a.total_cmp(b));
+    let spct = |v: &[f64], p: f64| -> f64 {
+        if v.is_empty() {
+            0.0
+        } else {
+            v[(((v.len() - 1) as f64) * p).round() as usize]
+        }
+    };
+    let max_pkt_kb = pkt_sizes.iter().copied().max().unwrap_or(0) as f64 / 1024.0;
+    let avg_pkt_kb = if pkt_sizes.is_empty() {
+        0.0
+    } else {
+        (pkt_sizes.iter().sum::<usize>() as f64 / pkt_sizes.len() as f64) / 1024.0
+    };
 
     let elapsed = t_start.elapsed().as_secs_f64().max(0.001);
     let avg_luma = renderer.readback_offscreen_luma_avg().unwrap_or(0.0);
     transport.shell_task.abort();
-    let _ = adb.kill_forward(&dev.serial, transport.local_port).await;
+    if transport.local_port != 0 {
+        let _ = adb.kill_forward(&dev.serial, transport.local_port).await;
+    }
 
     latencies_us.sort_unstable();
     let pct = |p: f64| -> f64 {
@@ -1125,16 +1307,33 @@ pub async fn run_bench(adb: &AdbClient, opts: LaunchOptions, target_frames: usiz
     let n = latencies_us.len();
     println!("=== UnstableVS Benchmark Report ===");
     println!(
-        "Device         : {} ({})",
+        "Device         : {} ({}) | audio={with_audio}",
         transport.device_name, dev.serial
     );
     println!("GPU adapter    : {adapter}");
     println!(
-        "Video          : {:?} {}x{}",
+        "Video          : {:?} {}x{} | keyframes={key_frames} | pkt avg={avg_pkt_kb:.1}KB max={max_pkt_kb:.1}KB",
         transport.video_codec, transport.initial_width, transport.initial_height
     );
     println!("Frames decoded : {n} / {target_frames} (D3D11VA HW: {hw_frames})");
-    println!("Avg FPS        : {:.1}", n as f64 / elapsed);
+    println!(
+        "Avg / SteadyFPS: {:.1} fps / arr {:.1} fps / pts {:.1} fps (active drag)",
+        n as f64 / elapsed,
+        steady_fps,
+        pts_steady_fps
+    );
+    println!(
+        "Arrival delta  : p50 = {:.1} ms | p95 = {:.1} ms | max = {:.1} ms (steady)",
+        spct(&steady_arr, 0.50),
+        spct(&steady_arr, 0.95),
+        spct(&steady_arr, 1.0)
+    );
+    println!(
+        "Encoder PTS dt : p50 = {:.1} ms | p95 = {:.1} ms | max = {:.1} ms (steady)",
+        spct(&steady_pts, 0.50),
+        spct(&steady_pts, 0.95),
+        spct(&steady_pts, 1.0)
+    );
     println!(
         "Avg bitrate    : {:.0} kbps",
         (total_bytes as f64 * 8.0) / (elapsed * 1000.0)
