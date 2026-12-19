@@ -1,0 +1,4 @@
+# Keep Unix shell scripts and Gradle wrapper on LF across Windows/Linux checkouts
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

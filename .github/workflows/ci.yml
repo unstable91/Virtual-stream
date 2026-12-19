@@ -45,6 +45,14 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Build server & companion APKs
         working-directory: android
-        run: ./gradlew :server:assembleRelease :companion:assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew :server:assembleRelease :companion:assembleDebug --no-daemon
