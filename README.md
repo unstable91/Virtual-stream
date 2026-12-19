@@ -8,6 +8,16 @@ No x86 emulators. No OEM lock-in. No root. No cloud relays.
 
 ---
 
+## Screenshots
+
+| Streaming YouTube on Windows 11 (D3D11VA Hardware Decode) | Real Android Device Inside an Isolated Virtual Display |
+| :---: | :---: |
+| ![UnstableVS streaming YouTube in a native Windows 11 window](docs/screenshots/virtual-phone-youtube.jpg) | ![UnstableVS running Android Settings on RMX5003 over Windows 11](docs/screenshots/virtual-phone-device.png) |
+
+*Running live on Windows 11 with a realme NARZO 70 Turbo 5G (`RMX5003`, realme UI 7.0) — physical phone screen locked and off.*
+
+---
+
 ## Key Features
 
 - **Virtual Phone Mode (Physical Phone Off & Locked)** — Creates an isolated off-screen Android Virtual Display (`VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED | OWN_DISPLAY_GROUP`) so you can open, switch, and use your real Android apps on Windows while your phone stays dark in your pocket.
