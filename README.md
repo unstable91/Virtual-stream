@@ -1,5 +1,12 @@
 # UnstableVS
 
+[![License](https://img.shields.io/github/license/unstable91/Virtual-stream?color=007ec6)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/unstable91/Virtual-stream?label=release&color=e05d44)](https://github.com/unstable91/Virtual-stream/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/unstable91/Virtual-stream/total?color=4c1)](https://github.com/unstable91/Virtual-stream/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/unstable91/Virtual-stream/ci.yml?branch=main&label=CI)](https://github.com/unstable91/Virtual-stream/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Windows%2011%20%2B%20Android-11%2B-3DDC84?logo=android&logoColor=white)](#quick-start)
+[![Rust](https://img.shields.io/badge/Rust-D3D11VA%20%2B%20Slint-000000?logo=rust&logoColor=white)](#repository-structure)
+
 **Native Android-to-Windows 11 Virtual Phone & Continuity Engine**
 
 UnstableVS streams an isolated off-screen Android Virtual Display directly into a sleek, hardware-accelerated Windows 11 desktop window over local Wi-Fi, mobile hotspot, or USB — **while your physical phone stays locked, dark, and untouched**.
