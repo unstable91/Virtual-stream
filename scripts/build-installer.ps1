@@ -24,7 +24,10 @@ $payloadFiles = @(
     @{ Src = (Join-Path $root "third_party\ffmpeg\bin\swresample-7.dll"); Name = "swresample-7.dll" },
     @{ Src = (Join-Path $root "third_party\adb\adb.exe");           Name = "adb.exe" },
     @{ Src = (Join-Path $root "third_party\adb\AdbWinApi.dll");     Name = "AdbWinApi.dll" },
-    @{ Src = (Join-Path $root "third_party\adb\AdbWinUsbApi.dll");  Name = "AdbWinUsbApi.dll" }
+    @{ Src = (Join-Path $root "third_party\adb\AdbWinUsbApi.dll");  Name = "AdbWinUsbApi.dll" },
+    @{ Src = (Join-Path $root "LICENSE");                           Name = "LICENSE.txt" },
+    @{ Src = (Join-Path $root "NOTICE");                            Name = "NOTICE.txt" },
+    @{ Src = (Join-Path $root "THIRD_PARTY_LICENSES.md");           Name = "THIRD_PARTY_LICENSES.md" }
 )
 
 foreach ($item in $payloadFiles) {

@@ -3,24 +3,39 @@ Copyright (C) 2026 UnstableVS contributors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
--------------------------------------------------------------------------------
-Third-party components
--------------------------------------------------------------------------------
+===============================================================================
+Third-Party Notices & Attributions
+===============================================================================
 
-1. scrcpy server (android/server/)
+1. scrcpy-server (vendored & modified in android/server/)
    Copyright (C) 2018 Genymobile
    Copyright (C) 2018-2026 Romain Vimont
    Licensed under the Apache License, Version 2.0.
-   https://github.com/Genymobile/scrcpy
-   The vendored sources are modified; see android/server/PATCHES.md.
+   Upstream: https://github.com/Genymobile/scrcpy
+   All modifications made by UnstableVS are documented in android/server/PATCHES.md.
 
-2. FFmpeg (redistributed as unmodified shared libraries, avcodec/avutil/... DLLs)
-   Licensed under the GNU Lesser General Public License v2.1 or later.
-   https://ffmpeg.org/ - binaries from https://github.com/BtbN/FFmpeg-Builds
-   (LGPL "lgpl-shared" variant; no GPL components are linked).
-   The corresponding source code is available at https://git.ffmpeg.org/ffmpeg.git
+2. FFmpeg (dynamically linked LGPL shared libraries: avcodec-63.dll, avutil-61.dll, swresample-7.dll)
+   Copyright (C) FFmpeg developers
+   Licensed under the GNU Lesser General Public License (LGPL) version 2.1 or later.
+   Upstream: https://ffmpeg.org/
+   Prebuilt LGPL binaries: https://github.com/BtbN/FFmpeg-Builds ("lgpl-shared" variant;
+   no GPL components are linked).
+   Corresponding source code: https://git.ffmpeg.org/ffmpeg.git
+   Users may replace these DLLs in the installation directory (%LOCALAPPDATA%\UnstableVS\)
+   with any ABI-compatible FFmpeg build per LGPL v2.1 Section 4.
 
 3. Android SDK Platform-Tools (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll)
-   Copyright (C) The Android Open Source Project.
-   Redistributed under the Android Software Development Kit License Agreement.
-   https://developer.android.com/tools/releases/platform-tools
+   Copyright (C) The Android Open Source Project
+   Redistributed unmodified under the Android Software Development Kit License Agreement.
+   Upstream: https://developer.android.com/tools/releases/platform-tools
+
+4. Slint UI Toolkit (slint / slint-build)
+   Copyright (C) SixtyFPS GmbH
+   Used for the Settings popup and Windows installer GUI.
+   Triple-licensed under GPL-3.0-only, Slint Royalty-Free Desktop/Mobile/Web License 2.0,
+   or Slint Commercial License (https://slint.dev/licensing).
+   Upstream: https://github.com/slint-ui/slint
+
+5. Additional Rust crate dependencies
+   See THIRD_PARTY_LICENSES.md for the full inventory of direct crate licenses
+   (MIT, Apache-2.0, and WTFPL).

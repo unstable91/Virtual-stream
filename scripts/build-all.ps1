@@ -31,6 +31,13 @@ if (-not $SkipAndroid) {
     New-Item -ItemType Directory -Force $assets | Out-Null
     Copy-Item $apk (Join-Path $assets "uvs-server.jar") -Force
     Write-Host "Copied server jar -> $assets\uvs-server.jar"
+
+    $companionApk = Join-Path $root "android\companion\build\outputs\apk\debug\companion-debug.apk"
+    if (-not (Test-Path $companionApk)) {
+        throw "Built companion APK not found at $companionApk"
+    }
+    Copy-Item $companionApk (Join-Path $assets "uvs-companion.apk") -Force
+    Write-Host "Copied companion apk -> $assets\uvs-companion.apk"
 }
 
 Push-Location $root

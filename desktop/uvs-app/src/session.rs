@@ -423,7 +423,7 @@ struct ActiveTransport {
     shell_task: tokio::task::JoinHandle<()>,
 }
 
-/// Extract IPv4 host from a wireless ADB serial like `10.50.26.26:5555`.
+/// Extract IPv4 host from a wireless ADB serial like `192.168.43.1:5555`.
 fn parse_wireless_ip(serial: &str) -> Option<String> {
     let (host, port_str) = serial.rsplit_once(':')?;
     if port_str.parse::<u16>().is_err() {

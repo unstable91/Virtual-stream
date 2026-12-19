@@ -31,7 +31,7 @@ pub struct AppConfig {
     pub turn_screen_off: bool,
     #[serde(default)]
     pub debug_hud: bool,
-    /// Saved `adb tcpip 5555` wireless endpoint (e.g. `10.50.26.26:5555` over mobile hotspot).
+    /// Saved `adb tcpip 5555` wireless endpoint (e.g. `192.168.43.1:5555` over mobile hotspot).
     #[serde(default)]
     pub last_tcpip_endpoint: Option<String>,
 }

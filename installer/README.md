@@ -1,6 +1,22 @@
-# UnstableVS Installer (Milestone 4)
+# UnstableVS Windows 11 Installer
 
-Packaging options under evaluation for Milestone 4:
+UnstableVS ships a standalone, single-file native Windows 11 GUI installer (`dist/UnstableVS-Setup.exe`) built from [`desktop/uvs-installer`](../desktop/uvs-installer/).
 
-- **MSIX** (preferred for Windows 11): provides package identity so WinRT Action Center toasts with inline reply work without manual Start Menu shortcut/COM activator hacks, and cleanly bundles `unstablevs.exe`, FFmpeg LGPL DLLs, and `adb.exe`.
-- **WiX v4 MSI**: fallback for sideloading without a code-signing certificate; requires creating a Start Menu shortcut with `System.AppUserModel.ID` and `ToastActivatorCLSID`.
+## How It Works
+
+1. **`desktop/uvs-installer`** is a lightweight Rust + Slint Win32 GUI application (`windows_subsystem = "windows"`, zero console window).
+2. **`scripts/build-installer.ps1`** builds release binaries of `uvs-app` and `uvs-installer`, compresses the minimal runtime payload (`unstablevs.exe`, `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll`, `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`, plus `LICENSE.txt`, `NOTICE.txt`, and `THIRD_PARTY_LICENSES.md`) with GZip, and appends a verified self-extracting trailer (`UVSSFX01`) to produce `dist\UnstableVS-Setup.exe`.
+3. Running `UnstableVS-Setup.exe`:
+   - Installs cleanly into `%LOCALAPPDATA%\UnstableVS` (no admin / UAC prompt required).
+   - Generates a high-resolution `unstablevs.ico` brand icon and creates optional **Desktop** and **Start Menu** shortcuts.
+   - Registers UnstableVS in `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\UnstableVS` with an embedded uninstaller (`Uninstall-UnstableVS.exe --uninstall`) so **Windows Settings → Apps → Installed Apps** uninstalls cleanly.
+   - Supports one-click **Update / Reinstall** when an existing installation is detected.
+
+## Building the Installer
+
+```powershell
+.\scripts\build-all.ps1 -Release
+.\scripts\build-installer.ps1
+```
+
+Output: `dist\UnstableVS-Setup.exe`.

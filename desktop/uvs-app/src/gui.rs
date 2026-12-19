@@ -734,7 +734,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             let mut target = ep.trim().to_string();
             if target.is_empty() {
                 let _ = ui_tx.send(UiUpdate::TcpipStatus {
-                    text: "Enter phone IP (e.g. 10.50.26.26:5555)".into(),
+                    text: "Enter phone IP (e.g. 192.168.43.1:5555)".into(),
                     endpoint: None,
                     switch_to_wireless: None,
                 });

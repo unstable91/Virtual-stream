@@ -76,12 +76,12 @@ fn parse_android_ip_addr_prioritizes_hotspot_and_skips_cellular() {
 1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n\
 16: ccmni2    inet 100.106.108.214/8 scope global ccmni2\\       valid_lft forever\n\
 22: wlan0    inet 192.168.1.44/24 brd 192.168.1.255 scope global wlan0\\       valid_lft forever\n\
-147: ap0    inet 10.50.26.26/24 brd 10.50.26.255 scope global ap0\\       valid_lft forever\n";
+147: ap0    inet 192.168.43.1/24 brd 192.168.43.255 scope global ap0\\       valid_lft forever\n";
     let ips = parse_ip_addr_show(sample);
     assert_eq!(
         ips,
         vec![
-            ("ap0".to_string(), "10.50.26.26".to_string()),
+            ("ap0".to_string(), "192.168.43.1".to_string()),
             ("wlan0".to_string(), "192.168.1.44".to_string()),
         ]
     );
