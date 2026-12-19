@@ -27,7 +27,8 @@ $payloadFiles = @(
     @{ Src = (Join-Path $root "third_party\adb\AdbWinUsbApi.dll");  Name = "AdbWinUsbApi.dll" },
     @{ Src = (Join-Path $root "LICENSE");                           Name = "LICENSE.txt" },
     @{ Src = (Join-Path $root "NOTICE");                            Name = "NOTICE.txt" },
-    @{ Src = (Join-Path $root "THIRD_PARTY_LICENSES.md");           Name = "THIRD_PARTY_LICENSES.md" }
+    @{ Src = (Join-Path $root "THIRD_PARTY_LICENSES.md");           Name = "THIRD_PARTY_LICENSES.md" },
+    @{ Src = (Join-Path $root "LICENSES\FFMPEG-LGPL-3.0.txt");      Name = "FFMPEG-LGPL-3.0.txt" }
 )
 
 foreach ($item in $payloadFiles) {

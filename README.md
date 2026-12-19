@@ -29,7 +29,7 @@ No x86 emulators. No OEM lock-in. No root. No cloud relays.
 3. **realme UI / ColorOS / OnePlus users:** Turn **ON** *"Disable permission monitoring"* and *"Disable ADB authorization timeout"* in Developer options (see [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)).
 
 ### 2. Install & Run on Windows 11
-- Run **`UnstableVS-Setup.exe`** (built via `.\scripts\build-installer.ps1` → `dist\UnstableVS-Setup.exe`) — no admin rights needed.
+- Download **`UnstableVS-Setup.exe`** from the [Latest GitHub Release](https://github.com/unstable91/Virtual-stream/releases/latest) (or build it via `.\scripts\build-installer.ps1`) and double-click to install — no admin rights needed.
 - Launch **UnstableVS** from your Desktop or Start Menu.
 - Connect via USB (or pair wirelessly in `⚙ Settings → Wireless`). Your Virtual Phone opens automatically.
 

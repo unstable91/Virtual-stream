@@ -18,7 +18,7 @@ This document lists every vendored component, redistributed runtime binary, and 
 
 | Component | Files | Upstream | License | Compliance Notes |
 |---|---|---|---|---|
-| **FFmpeg** (n9.1 `lgpl-shared`) | `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll` | https://ffmpeg.org/ ([BtbN builds](https://github.com/BtbN/FFmpeg-Builds)) | **LGPL-2.1-or-later** | Dynamically linked unmodified LGPL-only build (zero GPL libraries linked). Users can freely replace these DLLs inside `%LOCALAPPDATA%\UnstableVS\` with any ABI-compatible FFmpeg build per LGPL v2.1 §4. Source: https://git.ffmpeg.org/ffmpeg.git |
+| **FFmpeg** (n9.1 `lgpl-shared`) | `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll` | https://ffmpeg.org/ ([BtbN builds](https://github.com/BtbN/FFmpeg-Builds)) | **LGPL-3.0** ([text](LICENSES/FFMPEG-LGPL-3.0.txt)) | Dynamically linked unmodified LGPL-only build (zero GPL libraries linked). Users can freely replace these DLLs inside `%LOCALAPPDATA%\UnstableVS\` with any ABI-compatible FFmpeg build per LGPL v3 §4. Source: https://git.ffmpeg.org/ffmpeg.git |
 | **Android SDK Platform-Tools** | `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll` | https://developer.android.com/tools/releases/platform-tools | Android SDK License Agreement | Unmodified official Google Platform-Tools binaries fetched via `scripts/fetch-deps.ps1`. |
 
 > **Note:** Runtime binaries in `third_party/` and generated build outputs in `dist/` and `target/` are **not committed** to the Git repository; contributors fetch them cleanly via `scripts/fetch-deps.ps1`.
@@ -34,7 +34,7 @@ Slint is triple-licensed by SixtyFPS GmbH under:
 - **Slint Royalty-Free Desktop/Mobile/Web License 2.0** (`LicenseRef-Slint-Royalty-free-2.0`, free for desktop apps with attribution), OR
 - **Slint Commercial License 3.0** (`LicenseRef-Slint-Software-3.0`).
 
-If you redistribute prebuilt binaries of UnstableVS, ensure your distribution complies with one of Slint's three license options (see https://slint.dev/licensing).
+Prebuilt Windows binaries of UnstableVS use Slint under the **Slint Royalty-Free Desktop/Mobile/Web License 2.0** and display the required `"Powered by Slint"` attribution in both the Setup wizard and Settings popup (see https://slint.dev/licensing).
 
 ---
 

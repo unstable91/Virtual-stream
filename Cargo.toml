@@ -14,8 +14,8 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/unstablevs/unstablevs"
-authors = ["UnstableVS contributors"]
+repository = "https://github.com/unstable91/Virtual-stream"
+authors = ["Rupesh Ranjan <rupeshranjan.off@gmail.com>"]
 
 [workspace.dependencies]
 uvs-proto = { path = "desktop/uvs-proto" }

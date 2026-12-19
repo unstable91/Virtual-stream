@@ -1,7 +1,8 @@
-UnstableVS
-Copyright (C) 2026 UnstableVS contributors
+UnstableVS (Virtual-stream)
+Copyright (C) 2026 Rupesh Ranjan
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Repository: https://github.com/unstable91/Virtual-stream
 
 ===============================================================================
 Third-Party Notices & Attributions
@@ -10,19 +11,20 @@ Third-Party Notices & Attributions
 1. scrcpy-server (vendored & modified in android/server/)
    Copyright (C) 2018 Genymobile
    Copyright (C) 2018-2026 Romain Vimont
-   Licensed under the Apache License, Version 2.0.
+   Licensed under the Apache License, Version 2.0 (see android/server/LICENSE).
    Upstream: https://github.com/Genymobile/scrcpy
    All modifications made by UnstableVS are documented in android/server/PATCHES.md.
 
 2. FFmpeg (dynamically linked LGPL shared libraries: avcodec-63.dll, avutil-61.dll, swresample-7.dll)
    Copyright (C) FFmpeg developers
-   Licensed under the GNU Lesser General Public License (LGPL) version 2.1 or later.
+   Licensed under the GNU Lesser General Public License (LGPL) version 3.0
+   (see LICENSES/FFMPEG-LGPL-3.0.txt).
    Upstream: https://ffmpeg.org/
    Prebuilt LGPL binaries: https://github.com/BtbN/FFmpeg-Builds ("lgpl-shared" variant;
    no GPL components are linked).
    Corresponding source code: https://git.ffmpeg.org/ffmpeg.git
    Users may replace these DLLs in the installation directory (%LOCALAPPDATA%\UnstableVS\)
-   with any ABI-compatible FFmpeg build per LGPL v2.1 Section 4.
+   with any ABI-compatible FFmpeg build per LGPL v3 Section 4.
 
 3. Android SDK Platform-Tools (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll)
    Copyright (C) The Android Open Source Project
@@ -31,9 +33,9 @@ Third-Party Notices & Attributions
 
 4. Slint UI Toolkit (slint / slint-build)
    Copyright (C) SixtyFPS GmbH
-   Used for the Settings popup and Windows installer GUI.
-   Triple-licensed under GPL-3.0-only, Slint Royalty-Free Desktop/Mobile/Web License 2.0,
-   or Slint Commercial License (https://slint.dev/licensing).
+   Used for the Settings popup and Windows 11 Setup GUI ("Powered by Slint").
+   Licensed under the Slint Royalty-Free Desktop/Mobile/Web License 2.0
+   (or GPL-3.0-only / Slint Commercial License — https://slint.dev/licensing).
    Upstream: https://github.com/slint-ui/slint
 
 5. Additional Rust crate dependencies
