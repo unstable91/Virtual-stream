@@ -270,41 +270,44 @@ pub async fn ensure_server_deployed(adb: &AdbClient, serial: &str) -> Result<()>
     Ok(())
 }
 
-/// Auto-install `uvs-companion.apk` (UnstableVS Home + Widgets + App Drawer + Live Notification Shade)
-/// if missing or outdated, and enable its NotificationListenerService over ADB (no root needed).
-/// Returns `true` when the companion is ready to serve as the Virtual Phone Home screen.
+/// Auto-install `uvs-companion.apk` (UnstableVS Home + Widgets + App Drawer + App Switcher)
+/// if missing or outdated, and grant widget-binding + wallpaper storage permissions over ADB
+/// (single fast shell command, no root needed).
 pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
     let want = companion_apk_sha256();
-    let hash_ok = match adb
-        .shell_exec(
-            serial,
-            &format!("cat {REMOTE_COMPANION_HASH_PATH} 2>/dev/null"),
-        )
-        .await
-    {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim() == want,
+    let grant_cmds = format!(
+        "appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null; \
+         pm grant {COMPANION_PACKAGE} android.permission.READ_EXTERNAL_STORAGE 2>/dev/null; \
+         pm grant {COMPANION_PACKAGE} android.permission.READ_MEDIA_IMAGES 2>/dev/null; \
+         appops set {COMPANION_PACKAGE} MANAGE_EXTERNAL_STORAGE allow 2>/dev/null"
+    );
+
+    // Single combined round-trip check (cuts ~200 ms off wireless startup).
+    let check_cmd = format!(
+        "H=$(cat {REMOTE_COMPANION_HASH_PATH} 2>/dev/null); \
+         P=$(pm path {COMPANION_PACKAGE} 2>/dev/null); \
+         if [ \"$H\" = '{want}' ] && [ -n \"$P\" ]; then \
+           {grant_cmds}; echo UVS_OK; \
+         elif [ -n \"$P\" ]; then \
+           echo UVS_UPDATE; \
+         else \
+           echo UVS_INSTALL; \
+         fi"
+    );
+    let installed = match adb.shell_exec(serial, &check_cmd).await {
+        Ok(o) => {
+            let out = String::from_utf8_lossy(&o.stdout);
+            if out.contains("UVS_OK") {
+                debug!(
+                    serial,
+                    "uvs-companion.apk already installed & permissions active"
+                );
+                return true;
+            }
+            out.contains("UVS_UPDATE")
+        }
         Err(_) => false,
     };
-
-    let installed = match adb
-        .shell_exec(serial, &format!("pm path {COMPANION_PACKAGE} 2>/dev/null"))
-        .await
-    {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).contains("package:"),
-        Err(_) => false,
-    };
-
-    if hash_ok && installed {
-        // Ensure real Android AppWidgetHost binding remains granted.
-        let _ = adb
-            .shell_exec(
-                serial,
-                &format!("appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"),
-            )
-            .await;
-        debug!(serial, "uvs-companion.apk already installed & up to date");
-        return true;
-    }
 
     info!(
         serial,
@@ -324,23 +327,12 @@ pub async fn ensure_companion_installed(adb: &AdbClient, serial: &str) -> bool {
         .await
     {
         Ok(o) if String::from_utf8_lossy(&o.stdout).contains("Success") => {
-            let _ = adb
-                .shell_exec(
-                    serial,
-                    &format!("printf '%s' '{want}' > {REMOTE_COMPANION_HASH_PATH}"),
-                )
-                .await;
-            let _ = adb
-                .shell_exec(
-                    serial,
-                    &format!(
-                        "appwidget grantbind --package {COMPANION_PACKAGE} --user 0 2>/dev/null"
-                    ),
-                )
-                .await;
+            let post_cmd =
+                format!("printf '%s' '{want}' > {REMOTE_COMPANION_HASH_PATH}; {grant_cmds}");
+            let _ = adb.shell_exec(serial, &post_cmd).await;
             info!(
                 serial,
-                "UnstableVS Home companion installed & widget host enabled"
+                "UnstableVS Home companion installed (widgets & phone wallpaper sync enabled)"
             );
             true
         }
@@ -864,6 +856,8 @@ async fn run_window_session_inner(
             .ok();
     }
 
+    let session_epoch = Instant::now();
+    let last_input_ms = Arc::new(AtomicU64::new(0));
     let (render_tx, render_rx) = bounded::<RenderMsg>(12);
     let render_win = win.clone();
     let hud_enabled = opts.debug_hud;
@@ -873,6 +867,7 @@ async fn run_window_session_inner(
     let canvas_size = win.canvas_size.clone();
     let hwnd = win.hwnd;
     let d3d_render = host.d3d.clone();
+    let render_input_ms = last_input_ms.clone();
     let render_thread = std::thread::Builder::new()
         .name("uvs-render".into())
         .spawn(move || {
@@ -887,6 +882,8 @@ async fn run_window_session_inner(
                 hud_enabled,
                 smooth_video,
                 hud_base_title,
+                session_epoch,
+                render_input_ms,
             );
         })?;
 
@@ -969,6 +966,7 @@ async fn run_window_session_inner(
             run_video_pump(vcodec, d3d_dec, transport.video_stream, rtx, vwin).await
         });
 
+        let mut ctrl_batch = Vec::with_capacity(512);
         let user_closed = loop {
             tokio::select! {
                 res = &mut video_task => {
@@ -980,43 +978,132 @@ async fn run_window_session_inner(
                     break closed_flag.load(Ordering::SeqCst);
                 }
                 ev = ui_rx.recv() => {
-                    match ev {
-                        None | Some(WindowEvent::Closed) => break true,
-                        Some(WindowEvent::Resized { .. }) => {
-                            let _ = render_tx.try_send(RenderMsg::Resize);
+                    let Some(first_ev) = ev else { break true; };
+                    // Drain immediately queued UI events so rapid touch drags coalesce & flush in one TCP write.
+                    let mut batch_events = vec![first_ev];
+                    while let Ok(more) = ui_rx.try_recv() {
+                        batch_events.push(more);
+                        if batch_events.len() >= 32 {
+                            break;
                         }
-                        Some(WindowEvent::OpenSettings) => {
-                            host.notify_open_settings();
+                    }
+
+                    // Coalesce consecutive InjectTouch(Move) for the same pointer so drags never lag behind.
+                    let mut coalesced: Vec<WindowEvent> = Vec::with_capacity(batch_events.len());
+                    for item in batch_events {
+                        if let (
+                            Some(WindowEvent::Control(ControlMsg::InjectTouch {
+                                action: uvs_proto::MotionAction::Move,
+                                pointer_id: prev_pid,
+                                ..
+                            })),
+                            WindowEvent::Control(ControlMsg::InjectTouch {
+                                action: uvs_proto::MotionAction::Move,
+                                pointer_id: cur_pid,
+                                ..
+                            }),
+                        ) = (coalesced.last(), &item)
+                            && *prev_pid == *cur_pid
+                        {
+                            *coalesced.last_mut().unwrap() = item;
+                            continue;
                         }
-                        Some(WindowEvent::FlexResize { width, height }) => {
-                            let bytes = ControlMsg::ResizeDisplay { width, height }.to_bytes();
-                            if ctrl_write.write_all(&bytes).await.is_err() {
-                                break false;
+                        coalesced.push(item);
+                    }
+
+                    ctrl_batch.clear();
+                    let mut should_break: Option<bool> = None;
+                    for item in coalesced {
+                        match item {
+                            WindowEvent::Closed => {
+                                should_break = Some(true);
+                                break;
                             }
-                        }
-                        Some(WindowEvent::SyncClipboardFromDevice { delay_ms }) => {
-                            if host.clipboard_state.is_enabled() {
-                                if delay_ms == 0 {
-                                    let bytes = ControlMsg::GetClipboard {
-                                        copy_key: CopyKey::None,
-                                    }
-                                    .to_bytes();
-                                    if ctrl_write.write_all(&bytes).await.is_err() {
-                                        break false;
-                                    }
-                                } else {
-                                    let tx = ext_ctrl_tx.clone();
+                            WindowEvent::Resized { .. } => {
+                                let _ = render_tx.try_send(RenderMsg::Resize);
+                            }
+                            WindowEvent::OpenSettings => {
+                                host.notify_open_settings();
+                            }
+                            WindowEvent::AppSwitch { quick_prev } => {
+                                last_input_ms.store(
+                                    session_epoch.elapsed().as_millis() as u64,
+                                    Ordering::Relaxed,
+                                );
+                                if use_companion_home {
+                                    let adb_c = adb.clone();
+                                    let serial_c = active_serial.clone();
+                                    let display_id = vd_id_arc.load(Ordering::SeqCst);
                                     tokio::spawn(async move {
-                                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                                        let _ = tx.send(ControlMsg::GetClipboard {
+                                        crate::transfer::open_virtual_app_switcher(
+                                            adb_c, serial_c, display_id, quick_prev,
+                                        )
+                                        .await;
+                                    });
+                                } else {
+                                    ControlMsg::InjectKeycode {
+                                        action: uvs_proto::KeyAction::Down,
+                                        keycode: uvs_win::AKEYCODE_APP_SWITCH,
+                                        repeat: 0,
+                                        meta_state: 0,
+                                    }
+                                    .serialize(&mut ctrl_batch);
+                                    ControlMsg::InjectKeycode {
+                                        action: uvs_proto::KeyAction::Up,
+                                        keycode: uvs_win::AKEYCODE_APP_SWITCH,
+                                        repeat: 0,
+                                        meta_state: 0,
+                                    }
+                                    .serialize(&mut ctrl_batch);
+                                }
+                            }
+                            WindowEvent::FlexResize { width, height } => {
+                                ControlMsg::ResizeDisplay { width, height }
+                                    .serialize(&mut ctrl_batch);
+                            }
+                            WindowEvent::SyncClipboardFromDevice { delay_ms } => {
+                                if host.clipboard_state.is_enabled() {
+                                    if delay_ms == 0 {
+                                        ControlMsg::GetClipboard {
                                             copy_key: CopyKey::None,
+                                        }
+                                        .serialize(&mut ctrl_batch);
+                                    } else {
+                                        let tx = ext_ctrl_tx.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(Duration::from_millis(delay_ms))
+                                                .await;
+                                            let _ = tx.send(ControlMsg::GetClipboard {
+                                                copy_key: CopyKey::None,
+                                            });
                                         });
+                                    }
+                                }
+                            }
+                            WindowEvent::PasteImageRequested => {
+                                if host.clipboard_state.is_enabled() {
+                                    let adb_c = adb.clone();
+                                    let serial_c = active_serial.clone();
+                                    let display_id = vd_id_arc.load(Ordering::SeqCst);
+                                    let ctrl_c = ext_ctrl_tx.clone();
+                                    let win_c = win.clone();
+                                    let restore = base_title.clone();
+                                    tokio::spawn(async move {
+                                        if let Ok(Some(png)) = tokio::task::spawn_blocking(
+                                            uvs_win::read_clipboard_image_png,
+                                        )
+                                        .await
+                                        {
+                                            crate::transfer::paste_clipboard_image(
+                                                adb_c, serial_c, display_id, png, ctrl_c, win_c,
+                                                restore,
+                                            )
+                                            .await;
+                                        }
                                     });
                                 }
                             }
-                        }
-                        Some(WindowEvent::PasteImageRequested) => {
-                            if host.clipboard_state.is_enabled() {
+                            WindowEvent::FilesDropped(paths) => {
                                 let adb_c = adb.clone();
                                 let serial_c = active_serial.clone();
                                 let display_id = vd_id_arc.load(Ordering::SeqCst);
@@ -1024,63 +1111,53 @@ async fn run_window_session_inner(
                                 let win_c = win.clone();
                                 let restore = base_title.clone();
                                 tokio::spawn(async move {
-                                    if let Ok(Some(png)) = tokio::task::spawn_blocking(
-                                        uvs_win::read_clipboard_image_png,
+                                    crate::transfer::transfer_dropped_files(
+                                        adb_c, serial_c, display_id, paths, ctrl_c, win_c, restore,
                                     )
-                                    .await
-                                    {
-                                        crate::transfer::paste_clipboard_image(
-                                            adb_c, serial_c, display_id, png, ctrl_c, win_c,
-                                            restore,
-                                        )
-                                        .await;
-                                    }
+                                    .await;
                                 });
                             }
-                        }
-                        Some(WindowEvent::FilesDropped(paths)) => {
-                            let adb_c = adb.clone();
-                            let serial_c = active_serial.clone();
-                            let display_id = vd_id_arc.load(Ordering::SeqCst);
-                            let ctrl_c = ext_ctrl_tx.clone();
-                            let win_c = win.clone();
-                            let restore = base_title.clone();
-                            tokio::spawn(async move {
-                                crate::transfer::transfer_dropped_files(
-                                    adb_c, serial_c, display_id, paths, ctrl_c, win_c, restore,
-                                )
-                                .await;
-                            });
-                        }
-                        Some(WindowEvent::Control(msg)) => {
-                            // In Virtual Phone Mode with UnstableVS Home installed, map the Home
-                            // button (`○` / bottom swipe-up) straight back to UnstableVS Home!
-                            if use_companion_home
-                                && let ControlMsg::InjectKeycode {
-                                    action,
-                                    keycode: uvs_win::AKEYCODE_HOME,
-                                    ..
-                                } = msg
-                            {
-                                if action == uvs_proto::KeyAction::Down {
-                                    let bytes = ControlMsg::StartApp(COMPANION_PACKAGE.to_string())
-                                        .to_bytes();
-                                    if ctrl_write.write_all(&bytes).await.is_err() {
-                                        break false;
+                            WindowEvent::Control(msg) => {
+                                last_input_ms.store(
+                                    session_epoch.elapsed().as_millis() as u64,
+                                    Ordering::Relaxed,
+                                );
+                                // In Virtual Phone Mode with UnstableVS Home installed, map Home
+                                // (`○` / bottom swipe-up) straight back to UnstableVS Home!
+                                if use_companion_home
+                                    && let ControlMsg::InjectKeycode {
+                                        action,
+                                        keycode: uvs_win::AKEYCODE_HOME,
+                                        ..
+                                    } = msg
+                                {
+                                    if action == uvs_proto::KeyAction::Down {
+                                        ControlMsg::StartApp(COMPANION_PACKAGE.to_string())
+                                            .serialize(&mut ctrl_batch);
                                     }
+                                    continue;
                                 }
-                                continue;
-                            }
-                            let bytes = msg.to_bytes();
-                            if ctrl_write.write_all(&bytes).await.is_err() {
-                                break false;
+                                msg.serialize(&mut ctrl_batch);
                             }
                         }
                     }
+                    if let Some(closed) = should_break {
+                        break closed;
+                    }
+                    if !ctrl_batch.is_empty() && ctrl_write.write_all(&ctrl_batch).await.is_err() {
+                        break false;
+                    }
                 }
                 Some(ext_msg) = ext_ctrl_rx.recv() => {
-                    let bytes = ext_msg.to_bytes();
-                    if ctrl_write.write_all(&bytes).await.is_err() {
+                    ctrl_batch.clear();
+                    ext_msg.serialize(&mut ctrl_batch);
+                    while let Ok(more) = ext_ctrl_rx.try_recv() {
+                        more.serialize(&mut ctrl_batch);
+                        if ctrl_batch.len() >= 16 * 1024 {
+                            break;
+                        }
+                    }
+                    if ctrl_write.write_all(&ctrl_batch).await.is_err() {
                         break false;
                     }
                 }
@@ -1158,6 +1235,8 @@ async fn run_video_pump(
 ) -> Result<()> {
     let mut reader = BufReader::with_capacity(64 * 1024, stream);
     let (pkt_tx, pkt_rx) = bounded::<(Vec<u8>, bool, Option<u64>, Instant)>(8);
+    // Zero-allocation packet buffer recycling pool (eliminates 60 heap allocs/sec at steady 60 FPS).
+    let (free_tx, free_rx) = bounded::<Vec<u8>>(10);
     let dec_thread = std::thread::Builder::new()
         .name("uvs-decode".into())
         .spawn(move || -> Result<()> {
@@ -1167,6 +1246,9 @@ async fn run_video_pump(
                 let t0 = Instant::now();
                 let frames = decoder.decode_packet(&payload, config, pts)?;
                 let decode_us = t0.elapsed().as_micros() as u64;
+                if payload.capacity() <= 512 * 1024 {
+                    let _ = free_tx.try_send(payload);
+                }
                 for frame in frames {
                     let _ = render_tx.send(RenderMsg::Frame {
                         frame,
@@ -1195,8 +1277,12 @@ async fn run_video_pump(
                 win.update_video_size(s.width, s.height);
             }
             FrameHeader::Packet(p) => {
-                let mut payload = vec![0u8; p.len as usize];
-                if p.len > 0 {
+                let want = p.len as usize;
+                let mut payload = free_rx
+                    .try_recv()
+                    .unwrap_or_else(|_| Vec::with_capacity(want.max(4096)));
+                payload.resize(want, 0);
+                if want > 0 {
                     reader.read_exact(&mut payload).await?;
                 }
                 if pkt_tx.send((payload, p.config, p.pts_us, recv_at)).is_err() {
@@ -1222,6 +1308,8 @@ fn run_render_loop(
     hud_enabled: bool,
     smooth_video: bool,
     base_title: String,
+    session_epoch: Instant,
+    last_input_ms: Arc<AtomicU64>,
 ) {
     let mut renderer = match VideoRenderer::for_hwnd(d3d, hwnd, init_w, init_h) {
         Ok(r) => r,
@@ -1299,12 +1387,20 @@ fn run_render_loop(
                     break;
                 }
 
-                // PTS-Accurate Smooth Video Pacing:
-                // Locks each frame onto its exact Android encoder PTS cadence (24/25/30/60 FPS)
-                // using a self-adjusting ~45-55 ms wireless jitter cushion, while presenting
-                // fresh frames after idle (clicks, typing, taps) with 0 ms wait.
+                // PTS-Accurate Smooth Video Pacing (Interactive-Aware):
+                // During passive video playback (YouTube, Reels), uses a ~55 ms wireless jitter
+                // cushion to hold steady 24/30/60 FPS with high 1% lows. During active touch/scroll/
+                // keyboard input (within 320 ms), tightens cushion to <= 8 ms for instant tactile feel!
                 if smooth_video {
                     let now = Instant::now();
+                    let now_ms = session_epoch.elapsed().as_millis() as u64;
+                    let last_in = last_input_ms.load(Ordering::Relaxed);
+                    let interactive = last_in > 0 && now_ms.saturating_sub(last_in) <= 320;
+                    let max_cushion = if interactive {
+                        Duration::from_millis(8)
+                    } else {
+                        Duration::from_millis(55)
+                    };
                     if let Some(pts) = pts_us {
                         let pts_jump_us = last_pts_us.map(|prev| pts.saturating_sub(prev));
                         let is_fresh_burst = match pts_jump_us {
@@ -1317,13 +1413,10 @@ fn run_render_loop(
                             if pts >= anchor_pts {
                                 let ideal = *anchor_wall + Duration::from_micros(pts - anchor_pts);
                                 if now > ideal + Duration::from_millis(4) {
-                                    // Frame arrived late after a Wi-Fi radio burst: absorb up to
-                                    // 55 ms into the jitter cushion so subsequent burst frames
-                                    // render at exact native 24/30/60 FPS intervals.
-                                    let late = (now - ideal).min(Duration::from_millis(55));
+                                    let late = (now - ideal).min(max_cushion);
                                     *anchor_wall += late;
                                 } else if ideal > now {
-                                    let mut wait = (ideal - now).min(Duration::from_millis(55));
+                                    let mut wait = (ideal - now).min(max_cushion);
                                     if rx.len() >= 4 {
                                         let trim = Duration::from_millis(2).min(wait);
                                         wait -= trim;
@@ -1341,7 +1434,7 @@ fn run_render_loop(
                             sync_anchor = Some((now, pts));
                         }
                         last_pts_us = Some(pts);
-                    } else if !rx.is_empty() {
+                    } else if !rx.is_empty() && !interactive {
                         let pace = Duration::from_micros(15_000);
                         if let Some(rem) = pace.checked_sub(last_present.elapsed()) {
                             pacer.sleep(rem);

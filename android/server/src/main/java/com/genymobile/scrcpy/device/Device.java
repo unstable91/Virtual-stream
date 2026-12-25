@@ -15,15 +15,19 @@ import com.genymobile.scrcpy.wrappers.WindowManager;
 
 import android.annotation.SuppressLint;
 import android.app.ActivityOptions;
+import android.app.WallpaperManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.InputDevice;
@@ -32,6 +36,8 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -364,5 +370,75 @@ public final class Device {
             }
             Ln.print("UVS_APP\t" + sys + "\t" + appInfo.packageName + "\t" + label + "\t" + iconB64);
         }
+    }
+
+    /**
+     * UnstableVS: best-effort background export of the device's current home wallpaper to the
+     * companion shared directory so {@code UnstableVS Home} displays the exact phone wallpaper
+     * even on Android 13–16 ROMs that restrict normal apps from reading WallpaperManager.
+     */
+    @SuppressLint("MissingPermission")
+    public static void exportWallpaperForCompanionAsync() {
+        Thread t = new Thread(() -> {
+            try {
+                File dir = new File("/sdcard/Android/data/com.unstablevs.companion/files/shared");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    return;
+                }
+                WallpaperManager wm = (WallpaperManager) FakeContext.get().getSystemService(Context.WALLPAPER_SERVICE);
+                if (wm == null) {
+                    return;
+                }
+                Bitmap bmp = null;
+                if (Build.VERSION.SDK_INT >= AndroidVersions.API_24_ANDROID_7_0) {
+                    try (ParcelFileDescriptor pfd = wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)) {
+                        if (pfd != null) {
+                            BitmapFactory.Options opts = new BitmapFactory.Options();
+                            opts.inJustDecodeBounds = true;
+                            BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
+                            int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                            int sample = 1;
+                            while (maxDim / sample > 1440) {
+                                sample *= 2;
+                            }
+                            BitmapFactory.Options dec = new BitmapFactory.Options();
+                            dec.inSampleSize = sample;
+                            bmp = BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, dec);
+                        }
+                    } catch (Throwable ignored) {
+                        // Fall through to getDrawable()
+                    }
+                }
+                if (bmp == null) {
+                    Drawable dr = wm.getDrawable();
+                    if (dr != null) {
+                        int w = Math.min(Math.max(dr.getIntrinsicWidth(), 720), 1080);
+                        int h = Math.min(Math.max(dr.getIntrinsicHeight(), 1280), 1920);
+                        bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                        Canvas c = new Canvas(bmp);
+                        dr.setBounds(0, 0, w, h);
+                        dr.draw(c);
+                    }
+                }
+                if (bmp == null) {
+                    return;
+                }
+                File tmp = new File(dir, "device_wallpaper.jpg.tmp");
+                File out = new File(dir, "device_wallpaper.jpg");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                } finally {
+                    bmp.recycle();
+                }
+                if (!tmp.renameTo(out)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            } catch (Throwable ignored) {
+                // Best-effort only; HomeActivity also tries WallpaperManager directly.
+            }
+        }, "uvs-wallpaper-export");
+        t.setDaemon(true);
+        t.start();
     }
 }

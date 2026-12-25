@@ -44,8 +44,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
@@ -61,14 +61,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DROPFILES,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
-    WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM,
-    WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
-    WMSZ_TOPRIGHT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    TranslateMessage, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE,
+    WM_CLOSE, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
+    WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -80,8 +80,8 @@ use crate::clipboard::{
 };
 use crate::drop_target::{FileDropTarget, extract_paths_from_hdrop};
 use crate::input::{
-    AKEYCODE_APP_SWITCH, AKEYCODE_HOME, AndroidMeta, compute_initial_window_size,
-    is_direct_injectable_char, map_client_to_video, vk_to_android_keycode,
+    AKEYCODE_HOME, AndroidMeta, compute_initial_window_size, is_direct_injectable_char,
+    map_client_to_video, vk_to_android_keycode,
 };
 
 const WM_UVS_WAKE: u32 = WM_APP + 1;
@@ -95,8 +95,12 @@ const POINTER_ID_PINCH_A: u64 = 10;
 const POINTER_ID_PINCH_B: u64 = 11;
 /// Ultra-slim borderless top bezel (compact logo + status + tiny min/max/close).
 const TOP_BAR_DIP: i32 = 19;
-/// Ultra-compact bottom navigation bar (`◁ ○` + `↻ ⚙`).
+/// Ultra-compact bottom navigation bar (`◁ ○ ⧉` + `↻ ⚙`).
 const NAV_BAR_DIP: i32 = 22;
+/// Minimum interval between consecutive touch-move events (~200 Hz silky-smooth drags).
+const TOUCH_MOVE_MIN_INTERVAL_US: u128 = 5_000;
+/// Double-tap window on the App Switcher button to jump straight to the previous app.
+const QUICK_SWITCH_DOUBLE_TAP_MS: u128 = 420;
 
 const AUMID_FMTID: windows::core::GUID =
     windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
@@ -157,6 +161,10 @@ pub enum WindowEvent {
     },
     /// Files dropped from Windows Explorer onto the phone window.
     FilesDropped(Vec<PathBuf>),
+    /// Open Recent Apps switcher (`quick_prev = false`) or toggle straight to previous app (`true`).
+    AppSwitch {
+        quick_prev: bool,
+    },
     OpenSettings,
     Closed,
 }
@@ -174,13 +182,15 @@ const TOP_BUTTONS: [TopButton; 3] = [TopButton::Minimize, TopButton::Maximize, T
 enum NavButton {
     Back,
     Home,
+    Switch,
     Rotate,
     Settings,
 }
 
-const NAV_BUTTONS: [NavButton; 4] = [
+const NAV_BUTTONS: [NavButton; 5] = [
     NavButton::Back,
     NavButton::Home,
+    NavButton::Switch,
     NavButton::Rotate,
     NavButton::Settings,
 ];
@@ -190,6 +200,7 @@ impl NavButton {
         match self {
             Self::Back => "◁",
             Self::Home => "○",
+            Self::Switch => "⧉",
             Self::Rotate => "↻",
             Self::Settings => "⚙",
         }
@@ -258,6 +269,8 @@ struct PerWindowState {
     ctrl_drag_pinch: bool,
     wheel_pinch: Option<WheelPinchState>,
     last_move_sent: Instant,
+    last_touch_video_pos: Option<(i32, i32)>,
+    last_switch_tap: Option<Instant>,
     bottom_swipe_start: Option<(i32, i32)>,
     edge_swipe_fired: bool,
     clip_seq: u64,
@@ -323,24 +336,24 @@ impl PerWindowState {
         [mk(0), mk(1), mk(2)]
     }
 
-    /// Ultra-compact bottom bar: small centered `◁ ○` + right-aligned `↻ ⚙`.
-    fn nav_button_rects(&self) -> [RECT; 4] {
+    /// Ultra-compact bottom bar: small centered `◁ ○ ⧉` + right-aligned `↻ ⚙`.
+    fn nav_button_rects(&self) -> [RECT; 5] {
         let bar = self.nav_bar_rect();
         let bar_w = (bar.right - bar.left).max(1);
         let pad_y = self.scale(2).max(1);
         let top = bar.top + pad_y;
         let bottom = (bar.bottom - pad_y).max(top + 8);
 
-        let nav_w = self.scale(28).max(20);
-        let nav_gap = self.scale(6).max(3);
-        let util_w = self.scale(22).max(16);
+        let nav_w = self.scale(26).max(18);
+        let nav_gap = self.scale(5).max(3);
+        let util_w = self.scale(21).max(16);
         let util_gap = self.scale(2).max(1);
         let margin_r = self.scale(5).max(3);
 
         let util_total = 2 * util_w + util_gap;
         let util_start_x = (bar.right - margin_r - util_total).max(bar.left);
 
-        let nav_total = 2 * nav_w + nav_gap;
+        let nav_total = 3 * nav_w + 2 * nav_gap;
         let ideal_nav_x = bar.left + (bar_w - nav_total) / 2;
         let max_nav_x = (util_start_x - self.scale(6) - nav_total).max(bar.left + self.scale(4));
         let nav_start_x = ideal_nav_x.min(max_nav_x).max(bar.left + self.scale(4));
@@ -355,6 +368,7 @@ impl PerWindowState {
         [
             mk(nav_start_x, nav_w),
             mk(nav_start_x + nav_w + nav_gap, nav_w),
+            mk(nav_start_x + 2 * (nav_w + nav_gap), nav_w),
             mk(util_start_x, util_w),
             mk(util_start_x + util_w + util_gap, util_w),
         ]
@@ -383,6 +397,27 @@ impl PerWindowState {
             let nav = self.nav_bar_rect();
             let _ = InvalidateRect(Some(self.parent_hwnd), Some(&top), false);
             let _ = InvalidateRect(Some(self.parent_hwnd), Some(&nav), false);
+        }
+    }
+
+    fn invalidate_hit_bars(&self, a: Option<HitItem>, b: Option<HitItem>) {
+        let mut dirty_top = false;
+        let mut dirty_nav = false;
+        for item in [a, b].into_iter().flatten() {
+            match item {
+                HitItem::Top(_) => dirty_top = true,
+                HitItem::Nav(_) => dirty_nav = true,
+            }
+        }
+        unsafe {
+            if dirty_top {
+                let top = self.top_bar_rect();
+                let _ = InvalidateRect(Some(self.parent_hwnd), Some(&top), false);
+            }
+            if dirty_nav {
+                let nav = self.nav_bar_rect();
+                let _ = InvalidateRect(Some(self.parent_hwnd), Some(&nav), false);
+            }
         }
     }
 
@@ -476,6 +511,14 @@ impl PerWindowState {
                         repeat: 0,
                         meta_state: 0,
                     }));
+            }
+            NavButton::Switch => {
+                let now = Instant::now();
+                let quick_prev = self.last_switch_tap.is_some_and(|prev| {
+                    now.duration_since(prev).as_millis() <= QUICK_SWITCH_DOUBLE_TAP_MS
+                });
+                self.last_switch_tap = if quick_prev { None } else { Some(now) };
+                let _ = self.event_tx.send(WindowEvent::AppSwitch { quick_prev });
             }
             NavButton::Rotate => {
                 let _ = self
@@ -1098,6 +1141,8 @@ unsafe fn create_native_window(
         ctrl_drag_pinch: false,
         wheel_pinch: None,
         last_move_sent: Instant::now(),
+        last_touch_video_pos: None,
+        last_switch_tap: None,
         bottom_swipe_start: None,
         edge_swipe_fired: false,
         clip_seq: 1,
@@ -1597,25 +1642,26 @@ unsafe extern "system" fn parent_wnd_proc(
             }
             let hit = st.hit_test_ui(x, y);
             if hit != st.hovered {
+                let prev = st.hovered;
                 st.hovered = hit;
-                st.invalidate_chrome();
+                st.invalidate_hit_bars(prev, hit);
             }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             st.tracking_mouse = false;
             if st.hovered.is_some() || st.pressed.is_some() {
-                st.hovered = None;
-                st.pressed = None;
-                st.invalidate_chrome();
+                let prev_h = st.hovered.take();
+                let prev_p = st.pressed.take();
+                st.invalidate_hit_bars(prev_h, prev_p);
             }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = unpack_xy(lparam);
             st.pressed = st.hit_test_ui(x, y);
-            if st.pressed.is_some() {
-                st.invalidate_chrome();
+            if let Some(p) = st.pressed {
+                st.invalidate_hit_bars(Some(p), None);
             }
             LRESULT(0)
         }
@@ -1629,7 +1675,7 @@ unsafe extern "system" fn parent_wnd_proc(
                         HitItem::Nav(i) => st.trigger_nav(NAV_BUTTONS[i]),
                     }
                 }
-                st.invalidate_chrome();
+                st.invalidate_hit_bars(Some(pressed), hit);
             }
             LRESULT(0)
         }
@@ -1695,7 +1741,11 @@ unsafe extern "system" fn video_wnd_proc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_LBUTTONDOWN => {
-            let _ = unsafe { SetFocus(Some(st.parent_hwnd)) };
+            unsafe {
+                if GetFocus() != st.parent_hwnd {
+                    let _ = SetFocus(Some(st.parent_hwnd));
+                }
+            }
             end_wheel_pinch(hwnd, st);
             let (x, y) = unpack_xy(lparam);
             st.edge_swipe_fired = false;
@@ -1706,6 +1756,8 @@ unsafe extern "system" fn video_wnd_proc(
                 map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
             {
                 st.left_down = true;
+                st.last_move_sent = Instant::now();
+                st.last_touch_video_pos = Some((pos.x, pos.y));
                 unsafe { SetCapture(hwnd) };
                 let ctrl_held = (current_android_meta() & AndroidMeta::CTRL_ON) != 0;
                 if ctrl_held {
@@ -1734,11 +1786,13 @@ unsafe extern "system" fn video_wnd_proc(
             if st.left_down {
                 let (x, y) = unpack_xy(lparam);
                 if st.ctrl_drag_pinch {
-                    if st.last_move_sent.elapsed().as_millis() >= 15
+                    if st.last_move_sent.elapsed().as_micros() >= TOUCH_MOVE_MIN_INTERVAL_US
                         && let Some(pos) =
                             map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+                        && st.last_touch_video_pos != Some((pos.x, pos.y))
                     {
                         st.last_move_sent = Instant::now();
+                        st.last_touch_video_pos = Some((pos.x, pos.y));
                         let mirror = mirror_pos_around_center(pos, st.vid_w, st.vid_h);
                         send_finger_touch(st, MotionAction::Move, POINTER_ID_PINCH_A, pos);
                         send_finger_touch(st, MotionAction::Move, POINTER_ID_PINCH_B, mirror);
@@ -1757,11 +1811,13 @@ unsafe extern "system" fn video_wnd_proc(
                     }
                 }
                 if !st.edge_swipe_fired
-                    && st.last_move_sent.elapsed().as_millis() >= 15
+                    && st.last_move_sent.elapsed().as_micros() >= TOUCH_MOVE_MIN_INTERVAL_US
                     && let Some(pos) =
                         map_client_to_video(x, y, st.canvas_w, st.canvas_h, st.vid_w, st.vid_h)
+                    && st.last_touch_video_pos != Some((pos.x, pos.y))
                 {
                     st.last_move_sent = Instant::now();
+                    st.last_touch_video_pos = Some((pos.x, pos.y));
                     let _ = st
                         .event_tx
                         .send(WindowEvent::Control(ControlMsg::InjectTouch {
@@ -1779,6 +1835,7 @@ unsafe extern "system" fn video_wnd_proc(
         WM_LBUTTONUP => {
             if st.left_down {
                 st.left_down = false;
+                st.last_touch_video_pos = None;
                 st.bottom_swipe_start = None;
                 let was_pinch = st.ctrl_drag_pinch;
                 st.ctrl_drag_pinch = false;
@@ -1808,6 +1865,43 @@ unsafe extern "system" fn video_wnd_proc(
                             action_button: BUTTON_PRIMARY,
                             buttons: 0,
                         }));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            end_wheel_pinch(hwnd, st);
+            if st.left_down {
+                st.left_down = false;
+                st.bottom_swipe_start = None;
+                st.edge_swipe_fired = false;
+                let was_pinch = st.ctrl_drag_pinch;
+                st.ctrl_drag_pinch = false;
+                if let Some((vx, vy)) = st.last_touch_video_pos.take() {
+                    let pos = uvs_proto::Position {
+                        x: vx,
+                        y: vy,
+                        screen_size: uvs_proto::ScreenSize {
+                            width: st.vid_w.min(u16::MAX as u32) as u16,
+                            height: st.vid_h.min(u16::MAX as u32) as u16,
+                        },
+                    };
+                    if was_pinch {
+                        let mirror = mirror_pos_around_center(pos, st.vid_w, st.vid_h);
+                        send_finger_touch(st, MotionAction::Cancel, POINTER_ID_PINCH_B, mirror);
+                        send_finger_touch(st, MotionAction::Cancel, POINTER_ID_PINCH_A, pos);
+                    } else {
+                        let _ = st
+                            .event_tx
+                            .send(WindowEvent::Control(ControlMsg::InjectTouch {
+                                action: MotionAction::Cancel,
+                                pointer_id: POINTER_ID_MOUSE,
+                                position: pos,
+                                pressure: 0.0,
+                                action_button: 0,
+                                buttons: 0,
+                            }));
+                    }
                 }
             }
             LRESULT(0)
@@ -1854,6 +1948,8 @@ unsafe extern "system" fn video_wnd_proc(
             let xbtn = ((wparam.0 >> 16) & 0xffff) as u16;
             if xbtn == 1 {
                 st.trigger_nav(NavButton::Back);
+            } else if xbtn == 2 {
+                st.trigger_nav(NavButton::Switch);
             }
             LRESULT(1)
         }
@@ -1875,10 +1971,11 @@ unsafe extern "system" fn video_wnd_proc(
                     // AND mouse Ctrl+Scroll -> real 2-finger Android pinch-to-zoom!
                     step_wheel_pinch(hwnd, st, pos, delta);
                 } else {
+                    let scaled = (delta * 1.35).clamp(-16.0, 16.0);
                     let (hscroll, vscroll) = if msg == WM_MOUSEWHEEL {
-                        (0.0, delta)
+                        (0.0, scaled)
                     } else {
-                        (-delta, 0.0)
+                        (-scaled, 0.0)
                     };
                     let _ = st
                         .event_tx
@@ -2286,15 +2383,11 @@ unsafe fn handle_keyboard(
                     }));
                 return LRESULT(0);
             }
-            0x53 => {
+            0x53 if action == KeyAction::Down => {
+                st.swallowed_vks[0x53] = true;
                 let _ = st
                     .event_tx
-                    .send(WindowEvent::Control(ControlMsg::InjectKeycode {
-                        action,
-                        keycode: AKEYCODE_APP_SWITCH,
-                        repeat: 0,
-                        meta_state: 0,
-                    }));
+                    .send(WindowEvent::AppSwitch { quick_prev: false });
                 return LRESULT(0);
             }
             0x52 if action == KeyAction::Down => {
@@ -2327,6 +2420,15 @@ unsafe fn handle_keyboard(
             }
             _ => {}
         }
+    }
+
+    // Ctrl+Tab: instant quick-switch to previous Android app!
+    if ctrl && !alt && vk == 0x09 && action == KeyAction::Down {
+        st.swallowed_vks[0x09] = true;
+        let _ = st
+            .event_tx
+            .send(WindowEvent::AppSwitch { quick_prev: true });
+        return LRESULT(0);
     }
 
     // Ctrl+V: atomically sync Windows clipboard (text or image) and paste into Android.

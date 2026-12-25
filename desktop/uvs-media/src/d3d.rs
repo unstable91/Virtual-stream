@@ -9,7 +9,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
 };
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory2};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice1, IDXGIFactory2,
+};
 use windows::core::Interface;
 
 use crate::MediaError;
@@ -64,6 +66,11 @@ impl D3DContext {
             // Mandatory when FFmpeg D3D11VA and the renderer share the same ID3D11Device.
             let mt: ID3D11Multithread = device.cast()?;
             let _ = mt.SetMultithreadProtected(true);
+
+            // Cap DXGI frame queue depth to 1 so DWM flip-discard doesn't add 33-50 ms of extra lag.
+            if let Ok(dxgi_dev) = device.cast::<IDXGIDevice1>() {
+                let _ = dxgi_dev.SetMaximumFrameLatency(1);
+            }
 
             info!(adapter = %adapter_name, ?feature_level, "Initialized shared D3D11 context");
             Ok(Self {

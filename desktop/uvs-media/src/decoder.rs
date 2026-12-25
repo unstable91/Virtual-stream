@@ -227,7 +227,7 @@ impl VideoDecoder {
     }
 
     unsafe fn drain_frames(&mut self) -> Result<Vec<DecodedFrame>, MediaError> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(1);
         loop {
             let frame = unsafe { ffi::av_frame_alloc() };
             if frame.is_null() {

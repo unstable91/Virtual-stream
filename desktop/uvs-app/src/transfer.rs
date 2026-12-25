@@ -298,6 +298,72 @@ pub async fn paste_clipboard_image(
     win.set_title(restore_title);
 }
 
+/// Extract recent user-app package names from `dumpsys activity recents` output (newest first),
+/// excluding system launchers and UnstableVS companion itself.
+pub fn parse_recent_packages(dumpsys_output: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in dumpsys_output.lines() {
+        let Some(pos) = line.find("A=") else {
+            continue;
+        };
+        let rest = &line[pos + 2..];
+        let token = rest
+            .split(|c: char| c.is_whitespace() || c == '}' || c == ')' || c == ',')
+            .next()
+            .unwrap_or("");
+        // Format is either `10234:com.whatsapp` or `com.whatsapp`.
+        let pkg = token.rsplit_once(':').map(|(_, p)| p).unwrap_or(token);
+        if pkg.contains('.')
+            && pkg != COMPANION_PACKAGE
+            && !pkg.starts_with("com.android.launcher")
+            && !pkg.starts_with("com.oppo.launcher")
+            && !pkg.starts_with("com.android.systemui")
+            && !out.iter().any(|p| p == pkg)
+        {
+            out.push(pkg.to_string());
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Open the UnstableVS Home App Switcher (`recents`) or immediately jump to the previous app
+/// (`switch_prev`) on the active virtual display.
+pub async fn open_virtual_app_switcher(
+    adb: AdbClient,
+    serial: String,
+    display_id: i32,
+    quick_prev: bool,
+) {
+    let running_pkgs = match adb
+        .shell_exec(&serial, "dumpsys activity recents | grep 'Recent #' -A 1")
+        .await
+    {
+        Ok(o) => parse_recent_packages(&String::from_utf8_lossy(&o.stdout)),
+        Err(_) => Vec::new(),
+    };
+    let mode = if quick_prev { "switch_prev" } else { "recents" };
+    let display_flag = if display_id >= 0 {
+        format!("--display {display_id} ")
+    } else {
+        String::new()
+    };
+    let extra_running = if running_pkgs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " --es uvs_running {}",
+            shell_single_quote(&running_pkgs.join(","))
+        )
+    };
+    let cmd = format!(
+        "am start {display_flag}-n {COMPANION_PACKAGE}/.HomeActivity --es uvs_mode {mode}{extra_running}"
+    );
+    let _ = adb.shell_exec(&serial, &cmd).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +399,23 @@ mod tests {
             Some(7)
         );
         assert_eq!(parse_virtual_display_id("Device: RMX5003"), None);
+    }
+
+    #[test]
+    fn parses_recent_packages_from_dumpsys() {
+        let sample = "\
+  * Recent #0: Task{abc #101 type=standard A=10241:com.google.android.youtube}
+  * Recent #1: Task{def #100 type=standard A=10301:com.unstablevs.companion}
+  * Recent #2: Task{ghi #99 type=standard A=10210:com.whatsapp}
+  * Recent #3: Task{jkl #98 type=standard A=10100:com.android.launcher}
+  * Recent #4: Task{mno #97 type=standard A=com.android.chrome}";
+        assert_eq!(
+            parse_recent_packages(sample),
+            vec![
+                "com.google.android.youtube".to_string(),
+                "com.whatsapp".to_string(),
+                "com.android.chrome".to_string(),
+            ]
+        );
     }
 }

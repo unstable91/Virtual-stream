@@ -118,6 +118,7 @@ pub struct VideoRenderer {
     ps: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     cbuf: ID3D11Buffer,
+    last_uv_max: [f32; 2],
     nv12: Option<Nv12Surface>,
     win_w: u32,
     win_h: u32,
@@ -301,6 +302,7 @@ impl VideoRenderer {
                 ps,
                 sampler,
                 cbuf,
+                last_uv_max: [1.0, 1.0],
                 nv12: None,
                 win_w,
                 win_h,
@@ -455,15 +457,21 @@ impl VideoRenderer {
     }
 
     fn draw_current_nv12(
-        &self,
+        &mut self,
         vid_w: u32,
         vid_h: u32,
         tex_w: u32,
         tex_h: u32,
     ) -> Result<(), MediaError> {
         let nv12 = self.nv12.as_ref().unwrap();
+        let uv_max = [vid_w as f32 / tex_w as f32, vid_h as f32 / tex_h as f32];
+        let uv_changed = (uv_max[0] - self.last_uv_max[0]).abs() > 1e-6
+            || (uv_max[1] - self.last_uv_max[1]).abs() > 1e-6;
+        if uv_changed {
+            self.last_uv_max = uv_max;
+        }
         let params = ShaderParams {
-            uv_max: [vid_w as f32 / tex_w as f32, vid_h as f32 / tex_h as f32],
+            uv_max,
             _pad: [0.0, 0.0],
         };
 
@@ -473,10 +481,17 @@ impl VideoRenderer {
                 RenderTarget::Offscreen { rtv, .. } => rtv,
             };
 
-            let clear = [0.05f32, 0.05, 0.06, 1.0];
-            self.d3d.context.ClearRenderTargetView(rtv_ref, &clear);
-
             let (vx, vy, vw, vh) = Self::compute_viewport(self.win_w, self.win_h, vid_w, vid_h);
+            // Skip full-screen VRAM clear when the aspect-locked video fills 100% of the canvas.
+            let fills_canvas = vx <= 0.5
+                && vy <= 0.5
+                && vw >= (self.win_w as f32 - 0.5)
+                && vh >= (self.win_h as f32 - 0.5);
+            if !fills_canvas {
+                let clear = [0.05f32, 0.05, 0.06, 1.0];
+                self.d3d.context.ClearRenderTargetView(rtv_ref, &clear);
+            }
+
             let vp = D3D11_VIEWPORT {
                 TopLeftX: vx,
                 TopLeftY: vy,
@@ -486,14 +501,16 @@ impl VideoRenderer {
                 MaxDepth: 1.0,
             };
 
-            self.d3d.context.UpdateSubresource(
-                &self.cbuf,
-                0,
-                None,
-                &params as *const _ as *const c_void,
-                0,
-                0,
-            );
+            if uv_changed {
+                self.d3d.context.UpdateSubresource(
+                    &self.cbuf,
+                    0,
+                    None,
+                    &params as *const _ as *const c_void,
+                    0,
+                    0,
+                );
+            }
 
             self.d3d
                 .context

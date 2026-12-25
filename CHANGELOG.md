@@ -2,11 +2,17 @@
 
 All notable changes to UnstableVS are documented in this file.
 
-## [Unreleased] — Milestone 3 (Continuity Bridge)
+## [Unreleased] — Milestones 3 & 4 (Continuity Bridge & Performance Optimization)
 
 ### Added
 - **Universal Bidirectional Clipboard Sync (`uvs-win`, `uvs-app`, `android/server`):** Real-time Windows ↔ Android clipboard synchronization via a hidden `WM_CLIPBOARDUPDATE` listener with sequence-number and content-hash loop prevention, atomic `Ctrl+V` pasting for both text and Windows clipboard images (PNG / `CF_DIB` / `CF_DIBV5`), `Ctrl+C` / `Ctrl+X` + `WM_KILLFOCUS` safety sync, `Alt+C`/`Alt+X`/`Alt+V` shortcuts, and a live **Universal Clipboard Sync** toggle in Settings.
 - **Windows Explorer Drag-and-Drop File Sharing (`uvs-win`, `uvs-adb`, `uvs-app`, `android/companion`):** Native OLE `IDropTarget` (with `WM_DROPFILES` fallback and top-bar drag-hover highlight) streaming files in 64 KiB chunks over ADB `sync:` into `/sdcard/Download/UnstableVS`, indexing into MediaStore (`ScanFile`), and launching Android's native `ACTION_SEND` / `ACTION_SEND_MULTIPLE` Share Sheet inside the active virtual display via `ShareFileProvider` + `ShareTrampolineActivity`.
+- **Virtual Display App Switcher (`uvs-win`, `uvs-app`, `android/companion`):** Added compact `⧉` App Switcher button in the `22 DIP` nav bar (single-click opens a frosted Recent Apps overlay synced with active Android tasks; double-click or `Ctrl+Tab` toggles directly to the previous app; Mouse `XButton2` & `Alt+S` supported).
+- **Live Real Phone Wallpaper Sync (`android/companion`, `android/server`):** Mirrors the connected phone's actual home wallpaper inside `UnstableVS Home` via async multi-layer loading (`WallpaperManager.getWallpaperFile`, `drawable`, live wallpaper thumbnail, background shell exporter, and `WallpaperColors` fallback) with automatic `ACTION_WALLPAPER_CHANGED` refresh.
+
+### Fixed & Optimized
+- **Auto-Healing Home Widgets:** Persists `(appWidgetId, provider ComponentName)` in both `SharedPreferences` and external storage (`home_widgets_v2.txt`) and transparently re-binds invalidated widget IDs across companion updates or phone reboots so user widgets are never cleared.
+- **200 Hz Touch, Scroll & GPU Pipeline Optimizations:** Upgraded `WM_MOUSEMOVE` touch/pinch sampling from 66 Hz to 200 Hz with video-pixel deduplication, `WM_CAPTURECHANGED`/`WM_CANCELMODE` stuck-touch recovery, batched/coalesced TCP control writes, `IDXGIDevice1::SetMaximumFrameLatency(1)`, cached D3D11 constant buffer + skipped redundant backbuffer clears, zero-allocation video packet buffer recycling, interactive-aware Smooth Video PTS pacing (`<= 8 ms` cushion during touch/scroll/typing vs `55 ms` during passive video), single-command ADB companion startup, and `ViewHolder`-recycled App Drawer scrolling.
 
 ## [0.1.0] - 2026-12-19
 
