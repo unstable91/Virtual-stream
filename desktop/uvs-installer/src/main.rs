@@ -105,7 +105,7 @@ fn main() -> Result<()> {
                     let _ = tx.send(WorkerMsg::Installed { auto_launch });
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("Install failed: {e}")));
+                    let _ = tx.send(WorkerMsg::Error(format!("Install failed: {e:#}")));
                 }
             });
         });
@@ -128,7 +128,7 @@ fn main() -> Result<()> {
                     let _ = tx.send(WorkerMsg::Uninstalled);
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("Uninstall failed: {e}")));
+                    let _ = tx.send(WorkerMsg::Error(format!("Uninstall failed: {e:#}")));
                 }
             });
         });
@@ -211,10 +211,10 @@ fn run_install(
     let dir = install_dir();
     let _ = tx.send(WorkerMsg::Progress(
         0.08,
-        "Stopping any running UnstableVS instance...".into(),
+        "Stopping running UnstableVS & ADB daemon...".into(),
     ));
-    stop_running_app();
-    std::thread::sleep(Duration::from_millis(250));
+    stop_running_app(&dir);
+    std::thread::sleep(Duration::from_millis(400));
 
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
 
@@ -270,10 +270,10 @@ fn run_uninstall(tx: &crossbeam_channel::Sender<WorkerMsg>) -> Result<()> {
     let dir = install_dir();
     let _ = tx.send(WorkerMsg::Progress(
         0.2,
-        "Stopping running UnstableVS...".into(),
+        "Stopping running UnstableVS & ADB daemon...".into(),
     ));
-    stop_running_app();
-    std::thread::sleep(Duration::from_millis(250));
+    stop_running_app(&dir);
+    std::thread::sleep(Duration::from_millis(400));
 
     let _ = tx.send(WorkerMsg::Progress(0.45, "Removing shortcuts...".into()));
     if let Some(lnk) = desktop_shortcut_path() {
@@ -384,8 +384,8 @@ fn extract_sfx_payload(dest_dir: &Path, tx: &crossbeam_channel::Sender<WorkerMsg
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut out_file =
-            File::create(&out_path).with_context(|| format!("create {}", out_path.display()))?;
+        let mut out_file = create_file_with_retry(&out_path)
+            .with_context(|| format!("create {}", out_path.display()))?;
         let mut remaining = flen;
         let mut buf = [0u8; 64 * 1024];
         while remaining > 0 {
@@ -452,9 +452,41 @@ fn register_uninstall_entry(dir: &Path, ico_path: &Path, uninstaller_path: &Path
     }
 }
 
-fn stop_running_app() {
+fn create_file_with_retry(path: &Path) -> std::io::Result<File> {
+    let mut last_err = None;
+    for attempt in 0..10 {
+        match File::create(path) {
+            Ok(f) => return Ok(f),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt == 3 {
+                    // Try moving a still-mapped executable/DLL aside so extraction can proceed cleanly.
+                    let old = path.with_extension("old");
+                    let _ = fs::remove_file(&old);
+                    let _ = fs::rename(path, &old);
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+    Err(last_err.unwrap())
+}
+
+fn stop_running_app(install_dir: &Path) {
     let _ = Command::new("taskkill")
         .args(["/IM", "unstablevs.exe", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let adb_exe = install_dir.join("adb.exe");
+    if adb_exe.exists() {
+        let _ = Command::new(&adb_exe)
+            .arg("kill-server")
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = Command::new("taskkill")
+        .args(["/IM", "adb.exe", "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
 }
