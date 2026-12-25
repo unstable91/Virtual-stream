@@ -2,10 +2,10 @@
 //! shared D3D11Context + WindowManager, server deployment, ADB forwarding,
 //! audio claim arbitration, Windows 11 taskbar pinning, and auto-reconnect.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -23,9 +23,12 @@ use uvs_media::{AudioPlayer, D3DContext, DecodedFrame, HighResPacer, VideoDecode
 use uvs_proto::device_msg::parse_device_msg;
 use uvs_proto::media::{CodecId, DEVICE_NAME_FIELD_LEN, FrameHeader, parse_device_name};
 use uvs_proto::server_args::{ServerArgs, VideoCodecArg, align16};
-use uvs_proto::{ControlMsg, DeviceMsg, socket_name};
+use uvs_proto::{ControlMsg, CopyKey, DeviceMsg, socket_name};
 use uvs_win::window::unpack_size;
-use uvs_win::{WindowConfig, WindowEvent, WindowHandle, WindowManager};
+use uvs_win::{
+    ClipboardEvent, ClipboardSyncState, WindowConfig, WindowEvent, WindowHandle, WindowManager,
+    write_clipboard_text_tracked,
+};
 
 const REMOTE_SERVER_PATH: &str = "/data/local/tmp/uvs-server.jar";
 const REMOTE_HASH_PATH: &str = "/data/local/tmp/uvs-server.sha256";
@@ -88,14 +91,17 @@ impl LaunchOptions {
     }
 }
 
+type ControlEntry = (String, tokio::sync::mpsc::UnboundedSender<ControlMsg>);
+
 /// Shared host state supporting multiple simultaneous Android app windows on one GPU device
 /// and one Win32 GUI thread.
 pub struct SessionHost {
     pub d3d: D3DContext,
     pub win_mgr: Arc<WindowManager>,
+    pub clipboard_state: Arc<ClipboardSyncState>,
     audio_claimed: Arc<AtomicBool>,
     active: Mutex<HashMap<String, Arc<WindowHandle>>>,
-    controls: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<ControlMsg>>>,
+    controls: Arc<Mutex<HashMap<String, ControlEntry>>>,
     settings_tx: Mutex<Option<Sender<()>>>,
 }
 
@@ -103,14 +109,76 @@ impl SessionHost {
     pub fn new() -> Result<Arc<Self>> {
         let d3d = D3DContext::new().context("init shared D3D11 context")?;
         let win_mgr = WindowManager::spawn().context("start Win32 window thread")?;
+        let clipboard_state = win_mgr.clipboard_state();
+        clipboard_state.set_enabled(crate::config::AppConfig::load().clipboard_sync);
+        let controls: Arc<Mutex<HashMap<String, ControlEntry>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        // Single background bridge forwarding Windows WM_CLIPBOARDUPDATE text to each
+        // connected Android device once (deduplicated per device serial).
+        let clip_rx = win_mgr.clipboard_events();
+        let controls_clip = controls.clone();
+        let clip_state_bg = clipboard_state.clone();
+        std::thread::Builder::new()
+            .name("uvs-clip-bridge".into())
+            .spawn(move || {
+                let mut seq: u64 = 10_000;
+                while let Ok(ev) = clip_rx.recv() {
+                    if !clip_state_bg.is_enabled() {
+                        continue;
+                    }
+                    let ClipboardEvent::Text(text) = ev;
+                    let targets: Vec<tokio::sync::mpsc::UnboundedSender<ControlMsg>> = {
+                        let map = controls_clip.lock();
+                        let mut seen_serials = HashSet::new();
+                        let mut out = Vec::new();
+                        for (serial, tx) in map.values() {
+                            if seen_serials.insert(serial.clone()) {
+                                out.push(tx.clone());
+                            }
+                        }
+                        out
+                    };
+                    if targets.is_empty() {
+                        continue;
+                    }
+                    seq = seq.wrapping_add(1);
+                    let mut sent_any = false;
+                    for tx in targets {
+                        if tx
+                            .send(ControlMsg::SetClipboard {
+                                sequence: seq,
+                                paste: false,
+                                text: text.clone(),
+                            })
+                            .is_ok()
+                        {
+                            sent_any = true;
+                        }
+                    }
+                    if sent_any {
+                        info!(len = text.len(), "Synced Windows clipboard -> Android");
+                    }
+                }
+            })
+            .ok();
+
         Ok(Arc::new(Self {
             d3d,
             win_mgr,
+            clipboard_state,
             audio_claimed: Arc::new(AtomicBool::new(false)),
             active: Mutex::new(HashMap::new()),
-            controls: Mutex::new(HashMap::new()),
+            controls,
             settings_tx: Mutex::new(None),
         }))
+    }
+
+    pub fn set_clipboard_sync(&self, enabled: bool) {
+        self.clipboard_state.set_enabled(enabled);
+        if enabled {
+            self.clipboard_state.reset_session_cache();
+        }
     }
 
     pub fn set_settings_callback(&self, tx: Sender<()>) {
@@ -125,7 +193,7 @@ impl SessionHost {
 
     #[allow(dead_code)]
     pub fn send_control(&self, key: &str, msg: ControlMsg) -> bool {
-        if let Some(tx) = self.controls.lock().get(key) {
+        if let Some((_, tx)) = self.controls.lock().get(key) {
             tx.send(msg).is_ok()
         } else {
             false
@@ -417,6 +485,7 @@ struct ActiveTransport {
     video_codec: CodecId,
     initial_width: u32,
     initial_height: u32,
+    virtual_display_id: Arc<AtomicI32>,
     video_stream: TcpStream,
     audio_stream: Option<(CodecId, TcpStream)>,
     control_stream: TcpStream,
@@ -501,7 +570,9 @@ async fn start_server_transport_inner(
     sargs.audio = with_audio;
     sargs.cleanup = false;
 
-    if opts.package.is_some() || opts.virtual_display {
+    let is_virtual = opts.package.is_some() || opts.virtual_display;
+    let virtual_display_id = Arc::new(AtomicI32::new(if is_virtual { -1 } else { 0 }));
+    if is_virtual {
         // Isolated off-screen virtual display: physical phone stays completely OFF, locked,
         // and untouched while you open/switch/close any Android app on Windows!
         sargs.new_display = Some((opts.width, opts.height, opts.dpi));
@@ -521,6 +592,7 @@ async fn start_server_transport_inner(
     );
     let mut shell = adb.shell_spawn(serial, &cmd).await?;
 
+    let vd_id_parser = virtual_display_id.clone();
     let shell_task = tokio::spawn(async move {
         while let Ok(Some(pkt)) = shell.read_packet().await {
             match pkt {
@@ -528,6 +600,9 @@ async fn start_server_transport_inner(
                     let s = String::from_utf8_lossy(&b);
                     for line in s.lines() {
                         if !line.trim().is_empty() {
+                            if let Some(id) = crate::transfer::parse_virtual_display_id(line) {
+                                vd_id_parser.store(id, Ordering::SeqCst);
+                            }
                             info!(target: "uvs_server", "{line}");
                         }
                     }
@@ -536,6 +611,9 @@ async fn start_server_transport_inner(
                     let s = String::from_utf8_lossy(&b);
                     for line in s.lines() {
                         if !line.trim().is_empty() {
+                            if let Some(id) = crate::transfer::parse_virtual_display_id(line) {
+                                vd_id_parser.store(id, Ordering::SeqCst);
+                            }
                             warn!(target: "uvs_server", "{line}");
                         }
                     }
@@ -660,6 +738,7 @@ async fn start_server_transport_inner(
         video_codec,
         initial_width,
         initial_height,
+        virtual_display_id,
         video_stream,
         audio_stream,
         control_stream,
@@ -761,9 +840,10 @@ async fn run_window_session_inner(
         .insert(session_key.to_string(), win.clone());
 
     let (ext_ctrl_tx, mut ext_ctrl_rx) = tokio::sync::mpsc::unbounded_channel::<ControlMsg>();
-    host.controls
-        .lock()
-        .insert(session_key.to_string(), ext_ctrl_tx);
+    host.controls.lock().insert(
+        session_key.to_string(),
+        (dev.serial.clone(), ext_ctrl_tx.clone()),
+    );
 
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<WindowEvent>();
     let closed_flag = Arc::new(AtomicBool::new(false));
@@ -813,7 +893,13 @@ async fn run_window_session_inner(
     loop {
         let active_serial = dev.serial.clone();
         let local_port = transport.local_port;
+        let vd_id_arc = transport.virtual_display_id.clone();
         let shell_task = transport.shell_task;
+        host.clipboard_state.reset_session_cache();
+        host.controls.lock().insert(
+            session_key.to_string(),
+            (active_serial.clone(), ext_ctrl_tx.clone()),
+        );
 
         let (mut ctrl_read, mut ctrl_write) = transport.control_stream.into_split();
         if let Some(pkg) = &opts.package {
@@ -837,6 +923,7 @@ async fn run_window_session_inner(
             })
         });
 
+        let clip_state_dev = host.clipboard_state.clone();
         let dev_msg_task = tokio::spawn(async move {
             let mut buf = Vec::with_capacity(4096);
             let mut tmp = [0u8; 4096];
@@ -849,7 +936,17 @@ async fn run_window_session_inner(
                             buf.drain(..used);
                             match msg {
                                 DeviceMsg::Clipboard(text) => {
-                                    debug!(len = text.len(), "Device clipboard update received");
+                                    if write_clipboard_text_tracked(&clip_state_dev, &text) {
+                                        info!(
+                                            len = text.len(),
+                                            "Synced Android clipboard -> Windows"
+                                        );
+                                    } else {
+                                        debug!(
+                                            len = text.len(),
+                                            "Ignored duplicate/disabled device clipboard"
+                                        );
+                                    }
                                 }
                                 DeviceMsg::AckClipboard(seq) => {
                                     debug!(seq, "Clipboard ack");
@@ -896,6 +993,64 @@ async fn run_window_session_inner(
                             if ctrl_write.write_all(&bytes).await.is_err() {
                                 break false;
                             }
+                        }
+                        Some(WindowEvent::SyncClipboardFromDevice { delay_ms }) => {
+                            if host.clipboard_state.is_enabled() {
+                                if delay_ms == 0 {
+                                    let bytes = ControlMsg::GetClipboard {
+                                        copy_key: CopyKey::None,
+                                    }
+                                    .to_bytes();
+                                    if ctrl_write.write_all(&bytes).await.is_err() {
+                                        break false;
+                                    }
+                                } else {
+                                    let tx = ext_ctrl_tx.clone();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                        let _ = tx.send(ControlMsg::GetClipboard {
+                                            copy_key: CopyKey::None,
+                                        });
+                                    });
+                                }
+                            }
+                        }
+                        Some(WindowEvent::PasteImageRequested) => {
+                            if host.clipboard_state.is_enabled() {
+                                let adb_c = adb.clone();
+                                let serial_c = active_serial.clone();
+                                let display_id = vd_id_arc.load(Ordering::SeqCst);
+                                let ctrl_c = ext_ctrl_tx.clone();
+                                let win_c = win.clone();
+                                let restore = base_title.clone();
+                                tokio::spawn(async move {
+                                    if let Ok(Some(png)) = tokio::task::spawn_blocking(
+                                        uvs_win::read_clipboard_image_png,
+                                    )
+                                    .await
+                                    {
+                                        crate::transfer::paste_clipboard_image(
+                                            adb_c, serial_c, display_id, png, ctrl_c, win_c,
+                                            restore,
+                                        )
+                                        .await;
+                                    }
+                                });
+                            }
+                        }
+                        Some(WindowEvent::FilesDropped(paths)) => {
+                            let adb_c = adb.clone();
+                            let serial_c = active_serial.clone();
+                            let display_id = vd_id_arc.load(Ordering::SeqCst);
+                            let ctrl_c = ext_ctrl_tx.clone();
+                            let win_c = win.clone();
+                            let restore = base_title.clone();
+                            tokio::spawn(async move {
+                                crate::transfer::transfer_dropped_files(
+                                    adb_c, serial_c, display_id, paths, ctrl_c, win_c, restore,
+                                )
+                                .await;
+                            });
                         }
                         Some(WindowEvent::Control(msg)) => {
                             // In Virtual Phone Mode with UnstableVS Home installed, map the Home

@@ -98,6 +98,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final KeyCharacterMap charMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
 
     private final AtomicBoolean isSettingClipboard = new AtomicBoolean();
+    private volatile String lastSyncedClipboard;
 
     private final AtomicReference<DisplayData> displayData = new AtomicReference<>();
     private final Object displayDataAvailable = new Object(); // condition variable
@@ -152,7 +153,8 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                         return;
                     }
                     String text = Device.getClipboardText();
-                    if (text != null) {
+                    if (text != null && !text.equals(lastSyncedClipboard)) {
+                        lastSyncedClipboard = text;
                         DeviceMessage msg = DeviceMessage.createClipboard(text);
                         sender.send(msg);
                     }
@@ -692,19 +694,18 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             pressReleaseKeycode(key, Device.INJECT_MODE_WAIT_FOR_FINISH);
         }
 
-        // If clipboard autosync is enabled, then the device clipboard is synchronized to the computer clipboard whenever it changes, in
-        // particular when COPY or CUT are injected, so it should not be synchronized twice. On Android < 7, do not synchronize at all rather than
-        // copying an old clipboard content.
-        if (!clipboardAutosync) {
-            String clipboardText = Device.getClipboardText();
-            if (clipboardText != null) {
-                DeviceMessage msg = DeviceMessage.createClipboard(clipboardText);
-                sender.send(msg);
-            }
+        // Send current clipboard text if autosync is off OR if the clipboard changed without
+        // firing the async listener (e.g. screen-off OEM quirk or explicit host sync poll).
+        String clipboardText = Device.getClipboardText();
+        if (clipboardText != null && (!clipboardAutosync || !clipboardText.equals(lastSyncedClipboard))) {
+            lastSyncedClipboard = clipboardText;
+            DeviceMessage msg = DeviceMessage.createClipboard(clipboardText);
+            sender.send(msg);
         }
     }
 
     private boolean setClipboard(String text, boolean paste, long sequence) {
+        lastSyncedClipboard = text;
         isSettingClipboard.set(true);
         boolean ok = Device.setClipboardText(text);
         isSettingClipboard.set(false);

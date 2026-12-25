@@ -10,6 +10,7 @@ mod config;
 mod gui;
 mod icons;
 mod session;
+mod transfer;
 
 use std::time::Duration;
 

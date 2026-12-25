@@ -145,6 +145,7 @@ class HomeActivity : Activity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         appWidgetManager = AppWidgetManager.getInstance(this)
         appWidgetHost = AppWidgetHost(this, APPWIDGET_HOST_ID)
+        getExternalFilesDir("shared")?.mkdirs()
 
         buildUi()
         loadWallpaper()

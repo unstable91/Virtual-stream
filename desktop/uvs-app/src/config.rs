@@ -25,6 +25,8 @@ pub struct AppConfig {
     pub virtual_display_mode: bool,
     #[serde(default = "default_true")]
     pub audio_enabled: bool,
+    #[serde(default = "default_true")]
+    pub clipboard_sync: bool,
     #[serde(default)]
     pub always_on_top: bool,
     #[serde(default)]
@@ -48,6 +50,7 @@ impl Default for AppConfig {
             smooth_video: true,
             virtual_display_mode: true,
             audio_enabled: true,
+            clipboard_sync: true,
             always_on_top: false,
             turn_screen_off: false,
             debug_hud: false,

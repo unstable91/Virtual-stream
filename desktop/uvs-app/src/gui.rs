@@ -233,6 +233,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         dock.set_smooth_video(st.config.smooth_video);
         dock.set_virtual_display_mode(st.config.virtual_display_mode);
         dock.set_audio_enabled(st.config.audio_enabled);
+        dock.set_clipboard_sync(st.config.clipboard_sync);
+        host.set_clipboard_sync(st.config.clipboard_sync);
         dock.set_keep_phone_on_top(st.config.always_on_top);
         dock.set_turn_screen_off(st.config.turn_screen_off);
         dock.set_debug_hud(st.config.debug_hud);
@@ -524,6 +526,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                 st.config.smooth_video = d.get_smooth_video();
                 st.config.virtual_display_mode = d.get_virtual_display_mode();
                 st.config.audio_enabled = d.get_audio_enabled();
+                st.config.clipboard_sync = d.get_clipboard_sync();
+                host.set_clipboard_sync(st.config.clipboard_sync);
                 st.config.always_on_top = d.get_keep_phone_on_top();
                 st.config.turn_screen_off = d.get_turn_screen_off();
                 st.config.debug_hud = d.get_debug_hud();
@@ -534,6 +538,19 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             host.close_key("__phone_screen__");
             std::thread::sleep(Duration::from_millis(200));
             launch_session(None);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let host = host.clone();
+        dock.on_clipboard_sync_changed(move |enabled| {
+            {
+                let mut st = state.borrow_mut();
+                st.config.clipboard_sync = enabled;
+                let _ = st.config.save();
+            }
+            host.set_clipboard_sync(enabled);
         });
     }
 

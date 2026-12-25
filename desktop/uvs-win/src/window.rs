@@ -8,15 +8,15 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
-use tracing::debug;
+use tracing::{debug, warn};
 use uvs_proto::server_args::align16;
-use uvs_proto::{BUTTON_PRIMARY, ControlMsg, KeyAction, MotionAction, POINTER_ID_MOUSE};
+use uvs_proto::{BUTTON_PRIMARY, ControlMsg, CopyKey, KeyAction, MotionAction, POINTER_ID_MOUSE};
 use windows::Win32::Foundation::{
     COLORREF, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, WPARAM,
 };
@@ -32,8 +32,13 @@ use windows::Win32::Graphics::Gdi::{
     ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{
+    OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -43,29 +48,37 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, IsZoomed,
-    KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, MoveWindow,
-    NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
-    SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE,
-    WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
-    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
+    IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG,
+    MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, PostThreadMessageW,
+    RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SPI_GETWORKAREA,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DROPFILES,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
+    WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM,
+    WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
+    WMSZ_TOPRIGHT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::WinError;
 use crate::brand::{blit_logo_bgra, create_brand_hicon, render_logo_bgra_on};
+use crate::clipboard::{
+    ClipboardEvent, ClipboardSyncState, clipboard_sequence_number, has_clipboard_image,
+    read_clipboard_text,
+};
+use crate::drop_target::{FileDropTarget, extract_paths_from_hdrop};
 use crate::input::{
     AKEYCODE_APP_SWITCH, AKEYCODE_HOME, AndroidMeta, compute_initial_window_size,
     is_direct_injectable_char, map_client_to_video, vk_to_android_keycode,
@@ -128,8 +141,22 @@ pub struct WindowConfig {
 #[derive(Debug, Clone)]
 pub enum WindowEvent {
     Control(ControlMsg),
-    Resized { width: u32, height: u32 },
-    FlexResize { width: u16, height: u16 },
+    Resized {
+        width: u32,
+        height: u32,
+    },
+    FlexResize {
+        width: u16,
+        height: u16,
+    },
+    /// User pressed `Ctrl+V` / `Alt+V` while the Windows clipboard holds an image.
+    PasteImageRequested,
+    /// Safety poll asking the server for the latest Android clipboard text if it changed.
+    SyncClipboardFromDevice {
+        delay_ms: u64,
+    },
+    /// Files dropped from Windows Explorer onto the phone window.
+    FilesDropped(Vec<PathBuf>),
     OpenSettings,
     Closed,
 }
@@ -234,6 +261,10 @@ struct PerWindowState {
     bottom_swipe_start: Option<(i32, i32)>,
     edge_swipe_fired: bool,
     clip_seq: u64,
+    clipboard_state: Arc<ClipboardSyncState>,
+    swallowed_vks: [bool; 256],
+    drag_hover: Arc<AtomicBool>,
+    ole_drop_registered: bool,
     hovered: Option<HitItem>,
     pressed: Option<HitItem>,
     tracking_mouse: bool,
@@ -458,8 +489,14 @@ impl PerWindowState {
     }
 }
 
+struct ClipboardListenerState {
+    sync: Arc<ClipboardSyncState>,
+    tx: Sender<ClipboardEvent>,
+}
+
 struct ThreadRegistry {
     hwnds: HashMap<u64, HWND>,
+    clipboard_state: Arc<ClipboardSyncState>,
 }
 
 pub struct WindowHandle {
@@ -516,6 +553,8 @@ pub struct WindowManager {
     cmd_tx: Sender<WindowCmd>,
     thread_id: u32,
     next_id: AtomicU64,
+    clipboard_state: Arc<ClipboardSyncState>,
+    clipboard_events: Receiver<ClipboardEvent>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -523,10 +562,13 @@ impl WindowManager {
     pub fn spawn() -> Result<Arc<Self>, WinError> {
         let (cmd_tx, cmd_rx) = unbounded::<WindowCmd>();
         let (ready_tx, ready_rx) = unbounded::<Result<u32, WinError>>();
+        let (clip_tx, clip_rx) = unbounded::<ClipboardEvent>();
+        let clipboard_state = Arc::new(ClipboardSyncState::new(true));
+        let clip_state_thread = clipboard_state.clone();
 
         let handle = std::thread::Builder::new()
             .name("uvs-win32".into())
-            .spawn(move || run_win32_thread(cmd_rx, ready_tx))
+            .spawn(move || run_win32_thread(cmd_rx, ready_tx, clip_state_thread, clip_tx))
             .map_err(|e| WinError::Win32(e.to_string()))?;
 
         let thread_id = ready_rx.recv().map_err(|_| WinError::ThreadStopped)??;
@@ -535,8 +577,18 @@ impl WindowManager {
             cmd_tx,
             thread_id,
             next_id: AtomicU64::new(1),
+            clipboard_state,
+            clipboard_events: clip_rx,
             join: Mutex::new(Some(handle)),
         }))
+    }
+
+    pub fn clipboard_state(&self) -> Arc<ClipboardSyncState> {
+        self.clipboard_state.clone()
+    }
+
+    pub fn clipboard_events(&self) -> Receiver<ClipboardEvent> {
+        self.clipboard_events.clone()
     }
 
     pub fn create_window(&self, cfg: WindowConfig) -> Result<WindowHandle, WinError> {
@@ -588,15 +640,23 @@ impl Drop for WindowManager {
     }
 }
 
-fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, WinError>>) {
+fn run_win32_thread(
+    cmd_rx: Receiver<WindowCmd>,
+    ready_tx: Sender<Result<u32, WinError>>,
+    clipboard_state: Arc<ClipboardSyncState>,
+    clipboard_tx: Sender<ClipboardEvent>,
+) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let ole_ok = OleInitialize(None).is_ok();
 
         let hinstance = match GetModuleHandleW(None) {
             Ok(h) => h,
             Err(e) => {
                 let _ = ready_tx.send(Err(WinError::Win32(e.to_string())));
+                if ole_ok {
+                    OleUninitialize();
+                }
                 return;
             }
         };
@@ -625,11 +685,55 @@ fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, Wi
             ..Default::default()
         };
 
-        if RegisterClassExW(&wc_parent) == 0 || RegisterClassExW(&wc_video) == 0 {
+        let clip_class = w!("UnstableVSClipboardListener");
+        let wc_clip = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(clipboard_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: clip_class,
+            ..Default::default()
+        };
+
+        if RegisterClassExW(&wc_parent) == 0
+            || RegisterClassExW(&wc_video) == 0
+            || RegisterClassExW(&wc_clip) == 0
+        {
             let _ = ready_tx.send(Err(WinError::Win32("RegisterClassExW failed".into())));
-            CoUninitialize();
+            if ole_ok {
+                OleUninitialize();
+            }
             return;
         }
+
+        // Hidden message-only window subscribed to WM_CLIPBOARDUPDATE once for the entire process.
+        let clip_hwnd = CreateWindowExW(
+            Default::default(),
+            clip_class,
+            w!(""),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .ok();
+        let clip_state_ptr = if let Some(ch) = clip_hwnd {
+            let ptr = Box::into_raw(Box::new(ClipboardListenerState {
+                sync: clipboard_state.clone(),
+                tx: clipboard_tx,
+            }));
+            SetWindowLongPtrW(ch, GWLP_USERDATA, ptr as isize);
+            if let Err(e) = AddClipboardFormatListener(ch) {
+                warn!(error = %e, "AddClipboardFormatListener failed");
+            }
+            Some(ptr)
+        } else {
+            None
+        };
 
         let mut msg = MSG::default();
         let tid = GetCurrentThreadId();
@@ -637,6 +741,7 @@ fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, Wi
 
         let mut reg = ThreadRegistry {
             hwnds: HashMap::new(),
+            clipboard_state,
         };
 
         loop {
@@ -660,8 +765,42 @@ fn run_win32_thread(cmd_rx: Receiver<WindowCmd>, ready_tx: Sender<Result<u32, Wi
         for (_, hwnd) in reg.hwnds.drain() {
             let _ = DestroyWindow(hwnd);
         }
-        CoUninitialize();
+        if let Some(ch) = clip_hwnd {
+            let _ = RemoveClipboardFormatListener(ch);
+            SetWindowLongPtrW(ch, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(ch);
+        }
+        if let Some(ptr) = clip_state_ptr {
+            drop(Box::from_raw(ptr));
+        }
+        if ole_ok {
+            OleUninitialize();
+        }
     }
+}
+
+unsafe extern "system" fn clipboard_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CLIPBOARDUPDATE {
+        let ptr =
+            unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const ClipboardListenerState;
+        if !ptr.is_null() {
+            let st = unsafe { &*ptr };
+            let seq = clipboard_sequence_number();
+            if st.sync.is_enabled()
+                && let Some(raw_text) = read_clipboard_text()
+                && let Some(norm) = st.sync.should_push_windows_text(seq, &raw_text)
+            {
+                let _ = st.tx.send(ClipboardEvent::Text(norm));
+            }
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 unsafe fn handle_cmd(
@@ -685,6 +824,7 @@ unsafe fn handle_cmd(
                     &cfg,
                     canvas_size,
                     event_tx,
+                    reg.clipboard_state.clone(),
                     hinstance,
                     parent_class,
                     video_class,
@@ -765,11 +905,13 @@ unsafe fn handle_cmd(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_native_window(
     id: u64,
     cfg: &WindowConfig,
     canvas_size: Arc<AtomicU64>,
     event_tx: Sender<WindowEvent>,
+    clipboard_state: Arc<ClipboardSyncState>,
     hinstance: windows::Win32::Foundation::HINSTANCE,
     parent_class: PCWSTR,
     video_class: PCWSTR,
@@ -920,6 +1062,21 @@ unsafe fn create_native_window(
         [None, None]
     };
 
+    let drag_hover = Arc::new(AtomicBool::new(false));
+    let drop_target_parent =
+        FileDropTarget::create(parent_hwnd, event_tx.clone(), drag_hover.clone());
+    let drop_target_video =
+        FileDropTarget::create(parent_hwnd, event_tx.clone(), drag_hover.clone());
+    let ole_drop_registered = unsafe {
+        let p_ok = RegisterDragDrop(parent_hwnd, &drop_target_parent).is_ok();
+        let v_ok = RegisterDragDrop(video_hwnd, &drop_target_video).is_ok();
+        if !p_ok || !v_ok {
+            DragAcceptFiles(parent_hwnd, true);
+            DragAcceptFiles(video_hwnd, true);
+        }
+        p_ok || v_ok
+    };
+
     let state = Box::new(PerWindowState {
         id,
         parent_hwnd,
@@ -944,6 +1101,10 @@ unsafe fn create_native_window(
         bottom_swipe_start: None,
         edge_swipe_fired: false,
         clip_seq: 1,
+        clipboard_state,
+        swallowed_vks: [false; 256],
+        drag_hover,
+        ole_drop_registered,
         hovered: None,
         pressed: None,
         tracking_mouse: false,
@@ -1052,13 +1213,13 @@ fn current_android_meta() -> u32 {
     unsafe {
         let mut meta = 0u32;
         if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 {
-            meta |= AndroidMeta::SHIFT_ON;
+            meta |= AndroidMeta::SHIFT_ON | AndroidMeta::SHIFT_LEFT_ON;
         }
         if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
-            meta |= AndroidMeta::CTRL_ON;
+            meta |= AndroidMeta::CTRL_ON | AndroidMeta::CTRL_LEFT_ON;
         }
         if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
-            meta |= AndroidMeta::ALT_ON;
+            meta |= AndroidMeta::ALT_ON | AndroidMeta::ALT_LEFT_ON;
         }
         meta
     }
@@ -1078,13 +1239,26 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
         SetBkMode(hdc, TRANSPARENT);
 
         // ── Sleek Top Brand Strip ────────────────────────────────────
+        let drag_active = st.drag_hover.load(Ordering::Relaxed);
         let top_bar = st.top_bar_rect();
-        let top_bg = CreateSolidBrush(COLORREF(0x0013_0F0E));
+        let top_bg = CreateSolidBrush(if drag_active {
+            COLORREF(0x005F_3A1E)
+        } else {
+            COLORREF(0x0013_0F0E)
+        });
         let _ = FillRect(hdc, &top_bar, top_bg);
         let _ = DeleteObject(top_bg.into());
 
         // Crisp 1px subtle separator under top strip
-        let top_sep = CreatePen(PS_SOLID, 1, COLORREF(0x0026_1F1B));
+        let top_sep = CreatePen(
+            PS_SOLID,
+            1,
+            if drag_active {
+                COLORREF(0x00F6_823B)
+            } else {
+                COLORREF(0x0026_1F1B)
+            },
+        );
         let old_top_pen = SelectObject(hdc, top_sep.into());
         let _ = MoveToEx(hdc, top_bar.left, (top_bar.bottom - 1).max(0), None);
         let _ = LineTo(hdc, top_bar.right, (top_bar.bottom - 1).max(0));
@@ -1123,8 +1297,12 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
         // Subtle muted status / live FPS HUD text after the brand wordmark
         let detail_left = brand_left + brand_w + st.scale(4);
         if detail_left + st.scale(20) < max_text_right {
-            let clean_title = st.title.replace(" (UnstableVS)", "");
-            let display_detail = format!("·  {clean_title}");
+            let display_detail = if drag_active {
+                "·  Drop files to share with Android...".to_string()
+            } else {
+                let clean_title = st.title.replace(" (UnstableVS)", "");
+                format!("·  {clean_title}")
+            };
             let mut title_rc = RECT {
                 left: detail_left,
                 top: 0,
@@ -1132,7 +1310,14 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
                 bottom: st.top_h - 1,
             };
             SelectObject(hdc, st.title_font.into());
-            SetTextColor(hdc, COLORREF(0x009B_9088));
+            SetTextColor(
+                hdc,
+                if drag_active {
+                    COLORREF(0x00FF_E5B4)
+                } else {
+                    COLORREF(0x009B_9088)
+                },
+            );
             let mut title_w: Vec<u16> = display_detail.encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
@@ -1452,6 +1637,18 @@ unsafe extern "system" fn parent_wnd_proc(
             handle_keyboard(st, msg, wparam, lparam, hwnd)
         },
         WM_CHAR => handle_char(st, wparam),
+        WM_KILLFOCUS => {
+            if st.clipboard_state.is_enabled() {
+                let _ = st
+                    .event_tx
+                    .send(WindowEvent::SyncClipboardFromDevice { delay_ms: 0 });
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            handle_drop_files(st, wparam);
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let _ = st.event_tx.send(WindowEvent::Closed);
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -1461,6 +1658,10 @@ unsafe extern "system" fn parent_wnd_proc(
             debug!(window_id = st.id, "Win32 window destroyed");
             let _ = st.event_tx.send(WindowEvent::Closed);
             unsafe {
+                if st.ole_drop_registered {
+                    let _ = RevokeDragDrop(st.video_hwnd);
+                    let _ = RevokeDragDrop(hwnd);
+                }
                 SetWindowLongPtrW(st.video_hwnd, GWLP_USERDATA, 0);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 for f in [st.nav_font, st.top_btn_font, st.title_font, st.brand_font] {
@@ -1701,6 +1902,10 @@ unsafe extern "system" fn video_wnd_proc(
             handle_keyboard(st, msg, wparam, lparam, hwnd)
         },
         WM_CHAR => handle_char(st, wparam),
+        WM_DROPFILES => {
+            handle_drop_files(st, wparam);
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -1998,6 +2203,41 @@ fn end_wheel_pinch(video_hwnd: HWND, st: &mut PerWindowState) {
     }
 }
 
+fn handle_drop_files(st: &PerWindowState, wparam: WPARAM) {
+    let hdrop = HDROP(wparam.0 as *mut c_void);
+    let paths = extract_paths_from_hdrop(hdrop);
+    unsafe {
+        DragFinish(hdrop);
+    }
+    if !paths.is_empty() {
+        let _ = st.event_tx.send(WindowEvent::FilesDropped(paths));
+    }
+}
+
+fn try_paste_windows_clipboard(st: &mut PerWindowState) -> bool {
+    if !st.clipboard_state.is_enabled() {
+        return false;
+    }
+    if let Some(raw) = read_clipboard_text()
+        && let Some(text) = st.clipboard_state.prepare_manual_paste_to_device(&raw)
+    {
+        st.clip_seq = st.clip_seq.wrapping_add(1);
+        let _ = st
+            .event_tx
+            .send(WindowEvent::Control(ControlMsg::SetClipboard {
+                sequence: st.clip_seq,
+                paste: true,
+                text,
+            }));
+        return true;
+    }
+    if has_clipboard_image() {
+        let _ = st.event_tx.send(WindowEvent::PasteImageRequested);
+        return true;
+    }
+    false
+}
+
 unsafe fn handle_keyboard(
     st: &mut PerWindowState,
     msg: u32,
@@ -2011,9 +2251,21 @@ unsafe fn handle_keyboard(
     } else {
         KeyAction::Up
     };
+
+    // Swallow the matching KeyUp for any key whose KeyDown we intercepted (e.g. Ctrl+V / Alt+V),
+    // even if the user released Ctrl/Alt before releasing the letter key.
+    if action == KeyAction::Up
+        && (vk as usize) < st.swallowed_vks.len()
+        && st.swallowed_vks[vk as usize]
+    {
+        st.swallowed_vks[vk as usize] = false;
+        return LRESULT(0);
+    }
+
     let meta = current_android_meta();
     let alt = (meta & AndroidMeta::ALT_ON) != 0;
     let ctrl = (meta & AndroidMeta::CTRL_ON) != 0;
+    let shift = (meta & AndroidMeta::SHIFT_ON) != 0;
 
     if alt && !ctrl {
         match vk {
@@ -2049,8 +2301,39 @@ unsafe fn handle_keyboard(
                 st.trigger_nav(NavButton::Rotate);
                 return LRESULT(0);
             }
+            // Alt+C / Alt+X: explicit Android KEYCODE_COPY / KEYCODE_CUT + immediate sync.
+            0x43 if action == KeyAction::Down => {
+                st.swallowed_vks[0x43] = true;
+                let _ = st
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::GetClipboard {
+                        copy_key: CopyKey::Copy,
+                    }));
+                return LRESULT(0);
+            }
+            0x58 if action == KeyAction::Down => {
+                st.swallowed_vks[0x58] = true;
+                let _ = st
+                    .event_tx
+                    .send(WindowEvent::Control(ControlMsg::GetClipboard {
+                        copy_key: CopyKey::Cut,
+                    }));
+                return LRESULT(0);
+            }
+            // Alt+V: force-paste current Windows clipboard text or image.
+            0x56 if action == KeyAction::Down && try_paste_windows_clipboard(st) => {
+                st.swallowed_vks[0x56] = true;
+                return LRESULT(0);
+            }
             _ => {}
         }
+    }
+
+    // Ctrl+V: atomically sync Windows clipboard (text or image) and paste into Android.
+    // Falls back to standard Ctrl+V keycode if Windows clipboard is empty or sync is disabled.
+    if ctrl && !alt && vk == 0x56 && action == KeyAction::Down && try_paste_windows_clipboard(st) {
+        st.swallowed_vks[0x56] = true;
+        return LRESULT(0);
     }
 
     if let Some(keycode) = vk_to_android_keycode(vk, ctrl || alt) {
@@ -2067,6 +2350,20 @@ unsafe fn handle_keyboard(
                 repeat,
                 meta_state: meta,
             }));
+
+        // After Ctrl+C / Ctrl+X on Android, schedule a zero-cost fallback sync poll in case an
+        // OEM / screen-off quirk delayed Android's OnPrimaryClipChangedListener.
+        if ctrl
+            && !alt
+            && !shift
+            && action == KeyAction::Down
+            && (vk == 0x43 || vk == 0x58)
+            && st.clipboard_state.is_enabled()
+        {
+            let _ = st
+                .event_tx
+                .send(WindowEvent::SyncClipboardFromDevice { delay_ms: 140 });
+        }
         return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

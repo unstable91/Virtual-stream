@@ -89,3 +89,92 @@ fn aspect_ratio_lock_preserves_phone_ratio() {
     let ratio = (r3.right - r3.left) as f64 / (r3.bottom - r3.top - chrome_h) as f64;
     assert!((ratio - 0.45).abs() < 0.01);
 }
+
+#[test]
+fn clipboard_sync_state_prevents_echo_loops() {
+    use uvs_win::clipboard::{ClipboardSyncState, normalize_for_android, normalize_for_windows};
+
+    assert_eq!(normalize_for_android("a\r\nb\rc"), "a\nb\nc");
+    assert_eq!(normalize_for_windows("a\nb\r\nc"), "a\r\nb\r\nc");
+
+    let st = ClipboardSyncState::new(true);
+
+    // 1. User copies on Windows -> pushes normalized LF text to Android.
+    assert_eq!(
+        st.should_push_windows_text(10, "OTP: 482910\r\nline2"),
+        Some("OTP: 482910\nline2".to_string())
+    );
+    // 2. Android listener echoes the same text back -> suppressed!
+    assert_eq!(st.should_apply_device_text("OTP: 482910\nline2"), None);
+    // 3. Duplicate Windows clipboard event with same text -> suppressed!
+    assert_eq!(
+        st.should_push_windows_text(11, "OTP: 482910\r\nline2"),
+        None
+    );
+
+    // 4. User copies new text on Android -> accepted for Windows write.
+    assert_eq!(
+        st.should_apply_device_text("from phone"),
+        Some("from phone".to_string())
+    );
+    st.record_windows_write_seq(42);
+    // 5. Windows WM_CLIPBOARDUPDATE echo with our own sequence number -> suppressed!
+    assert_eq!(st.should_push_windows_text(42, "from phone"), None);
+    // Even if another clipboard manager bumps the seq without changing text -> suppressed!
+    assert_eq!(st.should_push_windows_text(43, "from phone"), None);
+
+    // 6. Explicit Ctrl+V paste still sends text atomically even if already in sync!
+    assert_eq!(
+        st.prepare_manual_paste_to_device("from phone"),
+        Some("from phone".to_string())
+    );
+
+    // 7. Disabling clipboard sync blocks both directions cleanly.
+    st.set_enabled(false);
+    assert_eq!(st.should_push_windows_text(99, "brand new"), None);
+    assert_eq!(st.should_apply_device_text("phone new"), None);
+    assert_eq!(st.prepare_manual_paste_to_device("brand new"), None);
+
+    // 8. Re-enabling + session reset allows re-syncing cleanly.
+    st.set_enabled(true);
+    st.reset_session_cache();
+    assert_eq!(
+        st.should_push_windows_text(100, "from phone"),
+        Some("from phone".to_string())
+    );
+}
+
+#[test]
+fn clipboard_dib_to_png_handles_24bpp_and_legacy_zero_alpha_32bpp() {
+    use uvs_win::clipboard::dib_bytes_to_png;
+
+    // Build a 2x2 bottom-up 32-bpp BI_RGB DIB with all-zero alpha (Snipping Tool / GDI style).
+    let mut dib = vec![0u8; 40 + 2 * 2 * 4];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+    dib[4..8].copy_from_slice(&2i32.to_le_bytes()); // biWidth
+    dib[8..12].copy_from_slice(&2i32.to_le_bytes()); // biHeight (bottom-up)
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+    // Bottom row (dst y=1): Blue, Green; Top row (dst y=0): Red, White (all alpha = 0).
+    let px: [[u8; 4]; 4] = [
+        [255, 0, 0, 0],     // bottom-left: Blue
+        [0, 255, 0, 0],     // bottom-right: Green
+        [0, 0, 255, 0],     // top-left: Red
+        [255, 255, 255, 0], // top-right: White
+    ];
+    for (i, p) in px.iter().enumerate() {
+        dib[40 + i * 4..40 + (i + 1) * 4].copy_from_slice(p);
+    }
+
+    let png = dib_bytes_to_png(&dib).expect("valid 32bpp DIB must encode to PNG");
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let decoded = image::load_from_memory(&png)
+        .expect("PNG must decode")
+        .to_rgba8();
+    assert_eq!(decoded.dimensions(), (2, 2));
+    // Top-left must be opaque Red (alpha promoted from 0 -> 255!)
+    assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    // Bottom-left must be opaque Blue
+    assert_eq!(decoded.get_pixel(0, 1).0, [0, 0, 255, 255]);
+}

@@ -381,6 +381,22 @@ impl AdbClient {
         sync::send_file(&mut s, remote_path, 0o100644, data).await
     }
 
+    /// Stream a local file to `remote_path` in 64 KiB chunks via ADB `sync:` protocol (`0o644`).
+    pub async fn push_file<F>(
+        &self,
+        serial: &str,
+        local_path: &Path,
+        remote_path: &str,
+        on_progress: F,
+    ) -> Result<u64, AdbError>
+    where
+        F: FnMut(u64, u64),
+    {
+        let mut s = self.open_transport(serial).await?;
+        send_request(&mut s, "sync:").await?;
+        sync::send_file_streaming(&mut s, local_path, remote_path, 0o100644, on_progress).await
+    }
+
     /// Query `adb mdns services` as a fallback when port 5353 is contended on Windows.
     pub async fn mdns_services_cli(&self) -> Result<Vec<(String, String, String)>, AdbError> {
         let bin = self.adb_binary()?;

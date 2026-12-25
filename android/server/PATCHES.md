@@ -12,6 +12,7 @@ Every later change is listed here so the fork can be rebased onto new upstream t
 | 3 | `meson.build`, `build_without_gradle.sh`, `scripts/build-wrapper.sh` | removed | Only used by scrcpy's meson build; we build with Gradle |
 | 4 | `Options.java`, `Device.java`, `Server.java` | Added `list_apps_with_icons=true\|meta` option | Emits structured `UVS_APP\t<sys>\t<pkg>\t<label>\t<base64_png_96x96>` lines for the Windows GUI app dock and taskbar `.ico` caching |
 | 5 | `Options.java`, `Server.java`, `DesktopConnection.java`, `ControlChannel.java` | Added `direct_tcp_port=<port>` option with `TCP_NODELAY` and DSCP `AF41`/`EF` QoS | Bypasses `adbd`/`adb.exe` single-socket multiplexing for wireless devices, raising steady wireless throughput to ~60 FPS and eliminating 1s ADB tunnel stalls |
+| 6 | `control/Controller.java` | Added `lastSyncedClipboard` echo suppression and allowed `getClipboard(COPY_KEY_NONE)` fallback poll when `clipboardAutosync=true` | Eliminates async `OnPrimaryClipChangedListener` echo back to Windows (preventing clipboard loops & non-ASCII typing clobber) while ensuring `GetClipboard` reliably catches OEM/screen-off listener misses |
 
 ## Planned (M2+)
 

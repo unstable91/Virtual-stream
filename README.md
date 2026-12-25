@@ -32,6 +32,8 @@ No x86 emulators. No OEM lock-in. No root. No cloud relays.
 - **Smooth ~60 FPS Wireless Streaming** — Uses a custom **Direct TCP** transport (`TCP_NODELAY` + WMM `DSCP AF41`/`EF` QoS) that bypasses `adb forward` multiplexing on wireless connections, paired with MediaTek/Qualcomm encoder tuning and a **PTS-accurate Smooth Video pacer** (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) for steady 24 / 30 / 60 FPS video playback.
 - **Zero-Copy Hardware Video & Audio** — FFmpeg `D3D11VA` hardware decoding shares a single `ID3D11Device` with an HLSL NV12→BGRA shader renderer (`<1 ms` decode+render on integrated Intel UHD / NVIDIA GPUs) plus 48 kHz Opus → Windows WASAPI audio playback.
 - **Native Windows 11 Window Craft** — Chromeless dark window (`WM_NCCALCSIZE` + DWM rounded corners), ultra-slim `19 DIP` top bezel with custom UnstableVS emblem & tiny `─ □ ✕` buttons, compact `22 DIP` bottom bar (`◁ ○` + `↻ ⚙`), **exact aspect-ratio-locked resizing** (with auto-snap on portrait ↔ landscape rotation), and **2-finger pinch-to-zoom** (Precision Touchpad 2-finger pinch, `Ctrl + Scroll`, and `Ctrl + Drag`).
+- **Universal Bidirectional Clipboard Sync** — Real-time Windows ↔ Android copy & paste for text, OTPs, and clipboard images (`Win+Shift+S` screenshots / copied images via `Ctrl + V`) with sequence-number & content echo suppression and a live Settings toggle.
+- **Drag-and-Drop File Sharing** — Drag one or multiple files directly from Windows Explorer onto the phone window to stream them into `/sdcard/Download/UnstableVS`, index them into Android Gallery/MediaStore, and open Android's native Share Sheet right inside the virtual display window.
 - **Zero-Config Wireless Connectivity** — Supports USB, Android 11+ **Wireless debugging** (mDNS + QR code pairing), and one-click **Mobile Hotspot / Wi-Fi TCP `5555`** mode with automatic hotspot gateway discovery and auto-reconnect.
 - **Single-File Windows 11 Installer** — Standalone `UnstableVS-Setup.exe` installs cleanly to `%LOCALAPPDATA%\UnstableVS` (no admin/UAC prompt), creates Desktop & Start Menu shortcuts, and registers in Windows Installed Apps with full uninstall support.
 - **Local-First Privacy** — 100% of video, audio, and input traffic stays on your local USB cable, Wi-Fi LAN, or personal hotspot. Zero cloud accounts or external servers.
@@ -65,6 +67,8 @@ No x86 emulators. No OEM lock-in. No root. No cloud relays.
 | **Back** | Right-click, Mouse Back (`XButton1`), `Alt + ←`, or `◁` button |
 | **Home (UnstableVS Home)** | Middle-click, `Alt + H`, bottom-edge swipe up, or `○` button |
 | **2-Finger Pinch-to-Zoom** | Laptop touchpad **2-finger pinch**, **`Ctrl + Mouse Wheel`**, or **`Ctrl + Left-Drag`** (zoom & rotate) |
+| **Copy / Cut / Paste (PC ↔ Phone)** | **`Ctrl + C`** / **`Ctrl + X`** / **`Ctrl + V`** (text & clipboard images; also `Alt + C` / `Alt + X` / `Alt + V` for Android hardware copy/cut/paste) |
+| **Share Files to Phone** | **Drag & drop** one or more files from Windows Explorer directly onto the phone window |
 | **Rotate Screen** | `Alt + R` or `↻` button (window auto-snaps aspect ratio) |
 | **Open App Drawer** | Swipe up on Home screen (or tap `⌃`) |
 | **Quick Settings & Volume** | Swipe down from top of Home screen (or tap status bar) |

@@ -9,11 +9,11 @@
   - Ultra-slim chromeless Win32 window with unified procedural UnstableVS logo, aspect-ratio-locked resizing + rotation auto-snap, and 2-finger pinch-to-zoom (touchpad pinch, `Ctrl+Scroll`, `Ctrl+Drag`).
   - Clean `UnstableVS Home` companion launcher with real Android `AppWidgetHost` widgets, wallpaper, swipe-up App Drawer, and swipe-down Quick Settings.
   - Standalone Windows 11 GUI installer (`UnstableVS-Setup.exe`) with Desktop/Start Menu shortcuts and Windows Installed Apps uninstaller registration.
+- **Milestone 3 — Continuity Bridge:**
+  - Real-time bidirectional text & image clipboard synchronization (`AddClipboardFormatListener` / `WM_CLIPBOARDUPDATE` with sequence-number + content loop suppression, atomic `Ctrl+V` paste for text & PNG/DIB screenshots, `Ctrl+C` / `Ctrl+X` + `WM_KILLFOCUS` safety sync, `Alt+C`/`Alt+X`/`Alt+V` shortcuts, and live Settings toggle).
+  - Windows Explorer drag-and-drop file sharing directly onto the phone window via OLE `IDropTarget` (with `WM_DROPFILES` fallback), streaming 64 KiB ADB `sync:` push with top-bar progress, MediaStore indexing, and `ShareFileProvider` + `ShareTrampolineActivity` chooser on the active virtual display.
 
 ## Planned
-- **Milestone 3 — Continuity Bridge:**
-  - Real-time bidirectional text & image clipboard synchronization (`AddClipboardFormatListener` with sequence-number loop prevention).
-  - Windows Explorer drag-and-drop file sharing directly onto the phone window via `IDropTarget` + `ShareFileProvider` + `ShareTrampolineActivity`.
 - **Milestone 4 — Polish & Distribution:**
   - Single-process multi-display multiplexing for lower RAM usage when popping out multiple independent app windows simultaneously.
   - Code-signed GitHub Releases & optional MSIX packaging.

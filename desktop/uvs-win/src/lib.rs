@@ -1,10 +1,16 @@
 //! Native Win32 app-window thread, per-monitor DPI v2, AppUserModelID,
-//! and Win32 -> Android input translation.
+//! bidirectional Windows clipboard sync, OLE drag-and-drop, and Win32 -> Android input translation.
 
 pub mod brand;
+pub mod clipboard;
+pub mod drop_target;
 pub mod input;
 pub mod window;
 
+pub use clipboard::{
+    ClipboardEvent, ClipboardSyncState, has_clipboard_image, read_clipboard_image_png,
+    read_clipboard_text, write_clipboard_text_tracked,
+};
 pub use input::{
     AKEYCODE_APP_SWITCH, AKEYCODE_BACK, AKEYCODE_HOME, AndroidMeta, compute_initial_window_size,
     map_client_to_video, vk_to_android_keycode,

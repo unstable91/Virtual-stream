@@ -2,6 +2,12 @@
 
 All notable changes to UnstableVS are documented in this file.
 
+## [Unreleased] — Milestone 3 (Continuity Bridge)
+
+### Added
+- **Universal Bidirectional Clipboard Sync (`uvs-win`, `uvs-app`, `android/server`):** Real-time Windows ↔ Android clipboard synchronization via a hidden `WM_CLIPBOARDUPDATE` listener with sequence-number and content-hash loop prevention, atomic `Ctrl+V` pasting for both text and Windows clipboard images (PNG / `CF_DIB` / `CF_DIBV5`), `Ctrl+C` / `Ctrl+X` + `WM_KILLFOCUS` safety sync, `Alt+C`/`Alt+X`/`Alt+V` shortcuts, and a live **Universal Clipboard Sync** toggle in Settings.
+- **Windows Explorer Drag-and-Drop File Sharing (`uvs-win`, `uvs-adb`, `uvs-app`, `android/companion`):** Native OLE `IDropTarget` (with `WM_DROPFILES` fallback and top-bar drag-hover highlight) streaming files in 64 KiB chunks over ADB `sync:` into `/sdcard/Download/UnstableVS`, indexing into MediaStore (`ScanFile`), and launching Android's native `ACTION_SEND` / `ACTION_SEND_MULTIPLE` Share Sheet inside the active virtual display via `ShareFileProvider` + `ShareTrampolineActivity`.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

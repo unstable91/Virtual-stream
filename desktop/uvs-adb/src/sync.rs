@@ -1,5 +1,6 @@
 //! ADB `sync:` file push implementation (`SEND` / `DATA` / `DONE` / `OKAY`).
 
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -58,7 +59,63 @@ pub async fn send_file(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as u32)
         .unwrap_or(0);
-    stream.write_all(&encode_done(now)).await?;
+    finish_send(stream, now).await
+}
+
+/// Stream a local file in 64 KiB chunks over an open ADB `sync:` stream without buffering
+/// the whole file in RAM. Invokes `on_progress(bytes_sent, total_bytes)` as chunks transfer.
+pub async fn send_file_streaming<F>(
+    stream: &mut TcpStream,
+    local_path: &Path,
+    remote_path: &str,
+    mode: u32,
+    mut on_progress: F,
+) -> Result<u64, AdbError>
+where
+    F: FnMut(u64, u64),
+{
+    let mut file = tokio::fs::File::open(local_path).await?;
+    let meta = file.metadata().await?;
+    let total = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0)
+        });
+
+    stream
+        .write_all(&encode_send_header(remote_path, mode))
+        .await?;
+
+    let mut buf = vec![0u8; SYNC_DATA_MAX];
+    let mut sent = 0u64;
+    on_progress(0, total);
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        let mut hdr = [0u8; 8];
+        hdr[0..4].copy_from_slice(b"DATA");
+        hdr[4..8].copy_from_slice(&(n as u32).to_le_bytes());
+        stream.write_all(&hdr).await?;
+        stream.write_all(&buf[..n]).await?;
+        sent += n as u64;
+        on_progress(sent, total);
+    }
+
+    finish_send(stream, mtime).await?;
+    Ok(sent)
+}
+
+async fn finish_send(stream: &mut TcpStream, mtime: u32) -> Result<(), AdbError> {
+    stream.write_all(&encode_done(mtime)).await?;
     stream.flush().await?;
 
     let mut resp = [0u8; 8];

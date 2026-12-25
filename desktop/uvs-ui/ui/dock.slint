@@ -276,6 +276,7 @@ export component DockWindow inherits Window {
     in-out property <bool> smooth_video: true;
     in-out property <bool> virtual_display_mode: true;
     in-out property <bool> audio_enabled: true;
+    in-out property <bool> clipboard_sync: true;
     in-out property <bool> keep_phone_on_top: false;
     in-out property <bool> turn_screen_off: false;
     in-out property <bool> debug_hud: false;
@@ -297,6 +298,7 @@ export component DockWindow inherits Window {
 
     callback tab_changed(int);
     callback apply_settings();
+    callback clipboard_sync_changed(bool);
     callback always_on_top_changed(bool);
     callback launch_phone_screen();
     callback search_changed(string);
@@ -583,6 +585,13 @@ export component DockWindow inherits Window {
                     title: "Phone Audio on PC Speakers";
                     subtitle: "Stream Android Opus audio directly to Windows WASAPI";
                     checked <=> audio_enabled;
+                }
+
+                ToggleRow {
+                    title: "Universal Clipboard Sync";
+                    subtitle: "Real-time Windows ↔ Android copy & paste (text, OTPs & images)";
+                    checked <=> clipboard_sync;
+                    toggled(v) => { root.clipboard_sync_changed(v); }
                 }
 
                 ToggleRow {

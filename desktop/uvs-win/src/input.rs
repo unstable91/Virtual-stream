@@ -30,9 +30,12 @@ pub const AKEYCODE_APP_SWITCH: u32 = 187;
 /// Android `KeyEvent.META_*` flags.
 pub struct AndroidMeta;
 impl AndroidMeta {
-    pub const ALT_ON: u32 = 0x02;
     pub const SHIFT_ON: u32 = 0x01;
+    pub const ALT_ON: u32 = 0x02;
+    pub const ALT_LEFT_ON: u32 = 0x10;
+    pub const SHIFT_LEFT_ON: u32 = 0x40;
     pub const CTRL_ON: u32 = 0x1000;
+    pub const CTRL_LEFT_ON: u32 = 0x2000;
 }
 
 /// Map a client-area pixel `(cx, cy)` inside `(win_w, win_h)` to a clamped video-space
