@@ -14,6 +14,7 @@ Every later change is listed here so the fork can be rebased onto new upstream t
 | 5 | `Options.java`, `Server.java`, `DesktopConnection.java`, `ControlChannel.java` | Added `direct_tcp_port=<port>` option with `TCP_NODELAY` and DSCP `AF41`/`EF` QoS | Bypasses `adbd`/`adb.exe` single-socket multiplexing for wireless devices, raising steady wireless throughput to ~60 FPS and eliminating 1s ADB tunnel stalls |
 | 6 | `control/Controller.java` | Added `lastSyncedClipboard` echo suppression and allowed `getClipboard(COPY_KEY_NONE)` fallback poll when `clipboardAutosync=true` | Eliminates async `OnPrimaryClipChangedListener` echo back to Windows (preventing clipboard loops & non-ASCII typing clobber) while ensuring `GetClipboard` reliably catches OEM/screen-off listener misses |
 | 7 | `device/Device.java`, `Server.java` | Added non-blocking `exportWallpaperForCompanionAsync()` on virtual display startup | Mirrors the phone's exact home wallpaper to `UnstableVS Home` on Android 13–16 ROMs that restrict normal apps from reading `WallpaperManager` |
+| 8 | `audio/AudioPlaybackCapture.java`, `audio/FallbackAudioCapture.java`, `Server.java` | Retries `AudioPolicy` without `USAGE_VOICE_COMMUNICATION` if restricted, and wraps `playback` capture with automatic fallback to `REMOTE_SUBMIX` on Android < 13 | Routes 100% of phone audio exclusively to the PC and silences the phone speaker even on Android 14–16 OEM ROMs where `REMOTE_SUBMIX` leaks to speaker when Bluetooth disconnects |
 
 ## Planned (M2+)
 

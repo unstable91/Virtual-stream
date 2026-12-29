@@ -312,6 +312,10 @@ async fn run_cli_command(adb: AdbClient, command: Commands) -> Result<()> {
             turn_screen_off,
             debug_hud,
         } => {
+            let Some(_single_instance) = uvs_win::acquire_single_instance() else {
+                info!("UnstableVS is already running; focused existing instance");
+                return Ok(());
+            };
             let (width, height, dpi) = parse_size_spec(&size)?;
             let ico = icon_ico_path(&package);
             let opts = LaunchOptions {
@@ -341,6 +345,10 @@ async fn run_cli_command(adb: AdbClient, command: Commands) -> Result<()> {
             no_audio,
             debug_hud,
         } => {
+            let Some(_single_instance) = uvs_win::acquire_single_instance() else {
+                info!("UnstableVS is already running; focused existing instance");
+                return Ok(());
+            };
             let opts = LaunchOptions {
                 serial,
                 package: None,

@@ -5,6 +5,7 @@ pub mod brand;
 pub mod clipboard;
 pub mod drop_target;
 pub mod input;
+pub mod single_instance;
 pub mod window;
 
 pub use clipboard::{
@@ -15,6 +16,7 @@ pub use input::{
     AKEYCODE_APP_SWITCH, AKEYCODE_BACK, AKEYCODE_HOME, AndroidMeta, compute_initial_window_size,
     map_client_to_video, vk_to_android_keycode,
 };
+pub use single_instance::{SingleInstanceGuard, acquire_single_instance, notify_existing_instance};
 pub use window::{WindowConfig, WindowEvent, WindowHandle, WindowManager};
 
 #[derive(Debug, thiserror::Error)]

@@ -70,6 +70,9 @@ pub struct ServerArgs {
     pub control: bool,
     pub video_codec: VideoCodecArg,
     pub audio_codec: AudioCodecArg,
+    /// Android audio source (`playback` uses AudioPolicy ROUTE_FLAG_LOOP_BACK on Android 13+,
+    /// silencing the phone speaker even without Bluetooth, with automatic REMOTE_SUBMIX fallback).
+    pub audio_source: Option<String>,
     pub video_bit_rate: u32,
     pub max_fps: Option<u32>,
     pub video_encoder: Option<String>,
@@ -103,6 +106,7 @@ impl ServerArgs {
             control: true,
             video_codec: VideoCodecArg::H264,
             audio_codec: AudioCodecArg::Opus,
+            audio_source: Some("playback".to_string()),
             video_bit_rate: 4_000_000,
             max_fps: Some(60),
             video_encoder: None,
@@ -146,6 +150,10 @@ impl ServerArgs {
             format!("power_off_on_close={}", self.power_off_on_close),
             format!("clipboard_autosync={}", self.clipboard_autosync),
         ];
+        if let Some(src) = &self.audio_source {
+            args.push(format!("audio_source={src}"));
+            args.push("audio_dup=false".to_string());
+        }
         if let Some(fps) = self.max_fps {
             args.push(format!("max_fps={fps}"));
         }

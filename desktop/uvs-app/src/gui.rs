@@ -194,10 +194,16 @@ impl GuiState {
 }
 
 pub fn run_gui(adb: AdbClient) -> Result<()> {
+    let Some(_single_instance) = uvs_win::acquire_single_instance() else {
+        info!("UnstableVS is already running; focused existing instance and exiting");
+        return Ok(());
+    };
+
     let rt = Arc::new(tokio::runtime::Runtime::new()?);
     let host = SessionHost::new()?;
     let (settings_tx, settings_rx) = unbounded::<()>();
     host.set_settings_callback(settings_tx);
+    let activate_rx = host.win_mgr.activate_events();
 
     let tray_rgba = uvs_win::brand::render_logo_rgba(32);
     let tray = match SystemTray::new_with_icon(tray_rgba, 32) {
@@ -905,6 +911,15 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let start_pairing_flow = start_pairing_flow.clone();
 
         pump_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            while activate_rx.try_recv().is_ok() {
+                if host.active_keys().is_empty()
+                    && let Some(d) = dock_weak.upgrade()
+                {
+                    let _ = d.show();
+                    state.borrow_mut().settings_visible = true;
+                }
+            }
+
             while settings_rx.try_recv().is_ok() {
                 if let Some(d) = dock_weak.upgrade() {
                     let vis = state.borrow().settings_visible;

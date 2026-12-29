@@ -50,25 +50,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HTBOTTOM, HTBOTTOMLEFT,
+    BringWindowToTop, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
-    IMAGE_ICON, IsZoomed, KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG,
-    MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, PostThreadMessageW,
-    RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SPI_GETWORKAREA,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLIPBOARDUPDATE,
-    WM_CLOSE, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
-    WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    IMAGE_ICON, IsIconic, IsZoomed, KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW,
+    LoadImageW, MSG, MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage,
+    PostThreadMessageW, RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
+    SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SIZE,
+    WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -83,8 +83,10 @@ use crate::input::{
     AKEYCODE_HOME, AndroidMeta, compute_initial_window_size, is_direct_injectable_char,
     map_client_to_video, vk_to_android_keycode,
 };
+use crate::single_instance::{INSTANCE_HOST_CLASS, INSTANCE_HOST_TITLE, activate_instance_msg};
 
 const WM_UVS_WAKE: u32 = WM_APP + 1;
+const WM_UVS_ACTIVATE: u32 = WM_APP + 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const MK_CONTROL: usize = 0x0008;
 const RESIZE_TIMER_ID: usize = 1;
@@ -535,6 +537,9 @@ impl PerWindowState {
 struct ClipboardListenerState {
     sync: Arc<ClipboardSyncState>,
     tx: Sender<ClipboardEvent>,
+    activate_msg: u32,
+    activate_tx: Sender<()>,
+    wake_tid: u32,
 }
 
 struct ThreadRegistry {
@@ -598,6 +603,7 @@ pub struct WindowManager {
     next_id: AtomicU64,
     clipboard_state: Arc<ClipboardSyncState>,
     clipboard_events: Receiver<ClipboardEvent>,
+    activate_events: Receiver<()>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -606,12 +612,15 @@ impl WindowManager {
         let (cmd_tx, cmd_rx) = unbounded::<WindowCmd>();
         let (ready_tx, ready_rx) = unbounded::<Result<u32, WinError>>();
         let (clip_tx, clip_rx) = unbounded::<ClipboardEvent>();
+        let (activate_tx, activate_rx) = unbounded::<()>();
         let clipboard_state = Arc::new(ClipboardSyncState::new(true));
         let clip_state_thread = clipboard_state.clone();
 
         let handle = std::thread::Builder::new()
             .name("uvs-win32".into())
-            .spawn(move || run_win32_thread(cmd_rx, ready_tx, clip_state_thread, clip_tx))
+            .spawn(move || {
+                run_win32_thread(cmd_rx, ready_tx, clip_state_thread, clip_tx, activate_tx)
+            })
             .map_err(|e| WinError::Win32(e.to_string()))?;
 
         let thread_id = ready_rx.recv().map_err(|_| WinError::ThreadStopped)??;
@@ -622,6 +631,7 @@ impl WindowManager {
             next_id: AtomicU64::new(1),
             clipboard_state,
             clipboard_events: clip_rx,
+            activate_events: activate_rx,
             join: Mutex::new(Some(handle)),
         }))
     }
@@ -632,6 +642,10 @@ impl WindowManager {
 
     pub fn clipboard_events(&self) -> Receiver<ClipboardEvent> {
         self.clipboard_events.clone()
+    }
+
+    pub fn activate_events(&self) -> Receiver<()> {
+        self.activate_events.clone()
     }
 
     pub fn create_window(&self, cfg: WindowConfig) -> Result<WindowHandle, WinError> {
@@ -688,6 +702,7 @@ fn run_win32_thread(
     ready_tx: Sender<Result<u32, WinError>>,
     clipboard_state: Arc<ClipboardSyncState>,
     clipboard_tx: Sender<ClipboardEvent>,
+    activate_tx: Sender<()>,
 ) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -728,7 +743,7 @@ fn run_win32_thread(
             ..Default::default()
         };
 
-        let clip_class = w!("UnstableVSClipboardListener");
+        let clip_class = INSTANCE_HOST_CLASS;
         let wc_clip = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(clipboard_wnd_proc),
@@ -748,11 +763,15 @@ fn run_win32_thread(
             return;
         }
 
-        // Hidden message-only window subscribed to WM_CLIPBOARDUPDATE once for the entire process.
+        let tid = GetCurrentThreadId();
+        let activate_msg = activate_instance_msg();
+
+        // Hidden message-only window subscribed to WM_CLIPBOARDUPDATE and single-instance
+        // activation signals once for the entire process.
         let clip_hwnd = CreateWindowExW(
             Default::default(),
             clip_class,
-            w!(""),
+            INSTANCE_HOST_TITLE,
             Default::default(),
             0,
             0,
@@ -768,6 +787,9 @@ fn run_win32_thread(
             let ptr = Box::into_raw(Box::new(ClipboardListenerState {
                 sync: clipboard_state.clone(),
                 tx: clipboard_tx,
+                activate_msg,
+                activate_tx,
+                wake_tid: tid,
             }));
             SetWindowLongPtrW(ch, GWLP_USERDATA, ptr as isize);
             if let Err(e) = AddClipboardFormatListener(ch) {
@@ -779,7 +801,6 @@ fn run_win32_thread(
         };
 
         let mut msg = MSG::default();
-        let tid = GetCurrentThreadId();
         let _ = ready_tx.send(Ok(tid));
 
         let mut reg = ThreadRegistry {
@@ -798,6 +819,18 @@ fn run_win32_thread(
                         PostQuitMessage(0);
                         break;
                     }
+                }
+                continue;
+            }
+            if msg.hwnd.0.is_null() && msg.message == WM_UVS_ACTIVATE {
+                for &hwnd in reg.hwnds.values() {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
                 }
                 continue;
             }
@@ -828,11 +861,10 @@ unsafe extern "system" fn clipboard_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_CLIPBOARDUPDATE {
-        let ptr =
-            unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const ClipboardListenerState;
-        if !ptr.is_null() {
-            let st = unsafe { &*ptr };
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const ClipboardListenerState;
+    if !ptr.is_null() {
+        let st = unsafe { &*ptr };
+        if msg == WM_CLIPBOARDUPDATE {
             let seq = clipboard_sequence_number();
             if st.sync.is_enabled()
                 && let Some(raw_text) = read_clipboard_text()
@@ -840,8 +872,15 @@ unsafe extern "system" fn clipboard_wnd_proc(
             {
                 let _ = st.tx.send(ClipboardEvent::Text(norm));
             }
+            return LRESULT(0);
         }
-        return LRESULT(0);
+        if st.activate_msg != 0 && msg == st.activate_msg {
+            unsafe {
+                let _ = PostThreadMessageW(st.wake_tid, WM_UVS_ACTIVATE, WPARAM(0), LPARAM(0));
+            }
+            let _ = st.activate_tx.send(());
+            return LRESULT(0);
+        }
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

@@ -790,6 +790,16 @@ async fn run_window_session_inner(
     owns_audio: bool,
 ) -> Result<()> {
     let mut dev = resolve_device(adb, opts.serial.as_deref()).await?;
+    // Clean up any orphaned uvs-server processes from a prior crashed session before spawning the
+    // first active stream, so no stale Android AudioPolicy or capture lock remains behind.
+    if host.active_keys().is_empty() {
+        let _ = adb
+            .shell_exec(
+                &dev.serial,
+                "pkill -f 'com.genymobile.scrcpy.Server' 2>/dev/null || true",
+            )
+            .await;
+    }
     let use_companion_home = if opts.package.is_none() && opts.virtual_display {
         ensure_companion_installed(adb, &dev.serial).await
     } else {
@@ -1504,9 +1514,17 @@ async fn run_audio_pump(codec: CodecId, mut stream: TcpStream) {
                     return;
                 }
             };
-            while let Ok((payload, config)) = rx.recv() {
-                if let Err(e) = player.push_packet(&payload, config) {
-                    debug!(error = %e, "Audio decode packet error");
+            loop {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok((payload, config)) => {
+                        if let Err(e) = player.push_packet(&payload, config) {
+                            debug!(error = %e, "Audio decode packet error");
+                        }
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        player.check_device_health();
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                 }
             }
         });

@@ -221,9 +221,11 @@ fn helpers_and_codec_ids() {
     assert_eq!(float_to_i16fp(1.0), 0x7fff);
     assert_eq!(float_to_i16fp(-1.0), -0x8000);
 
-    // MediaTek 16-px alignment in ServerArgs
+    // MediaTek 16-px alignment & AudioPolicy loopback audio routing in ServerArgs
     let args = ServerArgs::for_virtual_app(0xdeadbeef, 1080, 2340, 440).to_args();
     assert!(args.iter().any(|a| a == "new_display=1088x2336/440"));
     assert!(args.iter().any(|a| a == "min_size_alignment=16"));
     assert!(args.iter().any(|a| a == "flex_display=true"));
+    assert!(args.iter().any(|a| a == "audio_source=playback"));
+    assert!(args.iter().any(|a| a == "audio_dup=false"));
 }
