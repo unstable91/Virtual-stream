@@ -1,6 +1,7 @@
 //! FFmpeg hardware video decoder (`AV_HWDEVICE_TYPE_D3D11VA`) with software fallback.
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::Once;
 
@@ -8,15 +9,66 @@ use ffmpeg_next::ffi;
 use tracing::{debug, info, warn};
 use uvs_proto::CodecId;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-use windows::core::Interface;
+use windows::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+use windows::core::{HSTRING, Interface};
 
 use crate::MediaError;
 use crate::d3d::D3DContext;
 
 static FFMPEG_INIT: Once = Once::new();
 
+/// LGPL-3.0 FFmpeg shared libraries in topological dependency order.
+pub const FFMPEG_OVERRIDE_DLLS: [&str; 3] = ["avutil-61.dll", "swresample-7.dll", "avcodec-63.dll"];
+
+/// User-writable override directory where end users may drop ABI-compatible custom LGPL FFmpeg
+/// builds (satisfies LGPL-3.0 §4 library replacement even inside a sealed Microsoft Store MSIX).
+pub fn ffmpeg_override_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("UVS_FFMPEG_DIR") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("UnstableVS").join("ffmpeg")
+}
+
+/// Pre-load any user-supplied LGPL FFmpeg DLLs from `ffmpeg_override_dir()` before Windows
+/// resolves the delay-loaded imports for `avutil-61.dll` / `avcodec-63.dll`.
+/// Returns `true` if at least one user-supplied override DLL was loaded.
+pub fn preload_ffmpeg_overrides() -> bool {
+    let dir = ffmpeg_override_dir();
+    if !dir.is_dir() {
+        return false;
+    }
+    let mut loaded_any = false;
+    for dll in FFMPEG_OVERRIDE_DLLS {
+        let candidate = dir.join(dll);
+        if candidate.is_file() {
+            let wide = HSTRING::from(candidate.as_os_str());
+            match unsafe { LoadLibraryExW(&wide, None, LOAD_WITH_ALTERED_SEARCH_PATH) } {
+                Ok(_) => {
+                    info!(path = %candidate.display(), "Loaded user-supplied LGPL FFmpeg override DLL");
+                    loaded_any = true;
+                }
+                Err(e) => {
+                    warn!(
+                        path = %candidate.display(),
+                        error = %e,
+                        "Failed to load user FFmpeg override DLL; falling back to bundled LGPL build"
+                    );
+                }
+            }
+        }
+    }
+    loaded_any
+}
+
 pub fn ensure_ffmpeg_init() {
     FFMPEG_INIT.call_once(|| {
+        preload_ffmpeg_overrides();
         let _ = ffmpeg_next::init();
         unsafe {
             ffi::av_log_set_level(ffi::AV_LOG_WARNING);
@@ -133,7 +185,9 @@ impl VideoDecoder {
             (*ctx).thread_count = 1;
 
             let mut hw_active = false;
-            if let Some(d3d_ctx) = d3d {
+            if let Some(d3d_ctx) = d3d
+                && d3d_ctx.supports_video
+            {
                 match create_d3d11va_hw_ctx(d3d_ctx) {
                     Ok(hw_buf) => {
                         (*ctx).hw_device_ctx = hw_buf;
@@ -145,6 +199,12 @@ impl VideoDecoder {
                         warn!(error = %e, "D3D11VA setup failed, falling back to software decode");
                     }
                 }
+            } else if let Some(d3d_ctx) = d3d {
+                info!(
+                    ?codec_id,
+                    adapter = %d3d_ctx.adapter_name,
+                    "D3D11 adapter lacks VIDEO_SUPPORT; using software video decode"
+                );
             }
 
             let ret = ffi::avcodec_open2(ctx, codec, ptr::null_mut());

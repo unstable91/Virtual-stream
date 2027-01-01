@@ -49,6 +49,8 @@ enum UiUpdate {
         endpoint: Option<String>,
         switch_to_wireless: Option<String>,
     },
+    AdbDownloadProgress(String),
+    AdbDownloadFinished(Result<std::path::PathBuf, String>),
 }
 
 struct GuiState {
@@ -224,6 +226,24 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
     // Sync initial settings widgets from persisted config.toml.
     {
         let mut st = state.borrow_mut();
+        if let Some(custom_adb) = st.config.custom_adb_path.as_deref() {
+            let p = std::path::PathBuf::from(custom_adb);
+            if p.is_file() {
+                adb.set_adb_binary(Some(p));
+            }
+        }
+        let resolved_adb = adb.resolved_adb_path();
+        dock.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
+        dock.set_adb_available(resolved_adb.is_some());
+        dock.set_adb_path_display(SharedString::from(
+            resolved_adb
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Not installed — click Download Official ADB".to_string()),
+        ));
+        dock.set_ffmpeg_override_path(SharedString::from(
+            uvs_media::ffmpeg_override_dir().display().to_string(),
+        ));
         dock.set_resolution_idx(if st.config.resolution_preset == "1080p" {
             1
         } else {
@@ -441,6 +461,16 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
             let mut last_serial: Option<String> = None;
             let mut first_check = true;
             loop {
+                if !adb.is_adb_available() {
+                    if first_check || last_serial.is_some() {
+                        first_check = false;
+                        last_serial = None;
+                        let _ = ui_tx.send(UiUpdate::DeviceChanged(None));
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+
                 let mut online = adb.list_devices().await.ok().and_then(|devs| {
                     let ready: Vec<DeviceInfo> = devs
                         .into_iter()
@@ -866,6 +896,97 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         });
     }
 
+    // ── Store-Compliant Official ADB Consent Download & About Callbacks ──
+    {
+        let dock_weak = dock.as_weak();
+        let rt = rt.clone();
+        let ui_tx = ui_tx.clone();
+        dock.on_download_official_adb(move || {
+            if let Some(d) = dock_weak.upgrade() {
+                if d.get_adb_downloading() {
+                    return;
+                }
+                d.set_adb_downloading(true);
+                d.set_adb_download_status(SharedString::from(
+                    "Connecting to dl.google.com over HTTPS...",
+                ));
+            }
+            let ui_tx = ui_tx.clone();
+            rt.spawn_blocking(move || {
+                let dest = uvs_adb::managed_platform_tools_dir();
+                let mut last_pct: u64 = 999;
+                let res = uvs_adb::download_and_install_platform_tools(&dest, |done, total| {
+                    let mb_done = done as f64 / (1024.0 * 1024.0);
+                    if let Some(tot) = total {
+                        let pct = ((done * 100) / tot.max(1)).min(100);
+                        if pct != last_pct && (pct == 100 || pct % 4 == 0) {
+                            last_pct = pct;
+                            let mb_tot = tot as f64 / (1024.0 * 1024.0);
+                            let _ = ui_tx.send(UiUpdate::AdbDownloadProgress(format!(
+                                "Downloading official Platform-Tools: {mb_done:.1} / {mb_tot:.1} MB ({pct}%)"
+                            )));
+                        }
+                    } else if done / (256 * 1024) != last_pct {
+                        last_pct = done / (256 * 1024);
+                        let _ = ui_tx.send(UiUpdate::AdbDownloadProgress(format!(
+                            "Downloading official Platform-Tools: {mb_done:.1} MB..."
+                        )));
+                    }
+                });
+                let _ = ui_tx.send(UiUpdate::AdbDownloadFinished(
+                    res.map_err(|e| e.to_string()),
+                ));
+            });
+        });
+    }
+
+    {
+        let dock_weak = dock.as_weak();
+        let adb = adb.clone();
+        let state = state.clone();
+        let rt = rt.clone();
+        dock.on_browse_adb_binary(move || {
+            if let Some(path) = uvs_win::pick_adb_executable()
+                && path.is_file()
+            {
+                adb.set_adb_binary(Some(path.clone()));
+                {
+                    let mut st = state.borrow_mut();
+                    st.config.custom_adb_path = Some(path.display().to_string());
+                    let _ = st.config.save();
+                }
+                if let Some(d) = dock_weak.upgrade() {
+                    d.set_adb_available(true);
+                    d.set_adb_path_display(SharedString::from(path.display().to_string()));
+                    d.set_adb_download_status(SharedString::from(
+                        "ADB configured — searching for Android devices...",
+                    ));
+                }
+                let adb = adb.clone();
+                rt.spawn(async move {
+                    let _ = adb.ensure_server().await;
+                });
+            }
+        });
+    }
+
+    dock.on_open_url(move |url| {
+        let _ = uvs_win::open_https_url(url.as_str());
+    });
+
+    dock.on_open_ffmpeg_override_dir(move || {
+        let dir = uvs_media::ffmpeg_override_dir();
+        let _ = uvs_win::open_folder_in_explorer(&dir);
+    });
+
+    dock.on_open_licenses_dir(move || {
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let _ = uvs_win::open_folder_in_explorer(&dir);
+    });
+
     {
         let host = host.clone();
         let refresh_grid = refresh_grid.clone();
@@ -906,6 +1027,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let dock_weak = dock.as_weak();
         let state = state.clone();
         let host = host.clone();
+        let adb_pump = adb.clone();
+        let rt_pump = rt.clone();
         let refresh_grid = refresh_grid.clone();
         let launch_session = launch_session.clone();
         let start_pairing_flow = start_pairing_flow.clone();
@@ -1008,20 +1131,28 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     UiUpdate::DeviceChanged(None) => {
                         d.set_device_connected(false);
                         d.set_device_name(SharedString::from("UnstableVS"));
-                        d.set_device_detail(SharedString::from(
-                            "Connect USB or scan QR code for Wireless Debugging",
-                        ));
+                        if d.get_adb_available() {
+                            d.set_device_detail(SharedString::from(
+                                "Connect USB or scan QR code for Wireless Debugging",
+                            ));
+                        } else {
+                            d.set_device_detail(SharedString::from(
+                                "One-time setup: download official Android Platform-Tools below",
+                            ));
+                        }
                         let show_pair = {
                             let mut st = state.borrow_mut();
                             st.active_serial = None;
                             !st.auto_started_once && !st.settings_visible
                         };
                         if show_pair {
-                            // No phone found on startup: show the Pairing tab so user can connect.
+                            // No phone found on startup: show the Wireless/Setup tab cleanly.
                             d.set_active_tab(1);
                             let _ = d.show();
                             state.borrow_mut().settings_visible = true;
-                            start_pairing_flow();
+                            if d.get_adb_available() {
+                                start_pairing_flow();
+                            }
                         }
                     }
                     UiUpdate::AppsLoaded { apps, icons_done } => {
@@ -1074,6 +1205,46 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             host.close_key("__phone_screen__");
                             std::thread::sleep(Duration::from_millis(200));
                             launch_session(None);
+                        }
+                    }
+                    UiUpdate::AdbDownloadProgress(msg) => {
+                        d.set_adb_download_status(SharedString::from(msg));
+                    }
+                    UiUpdate::AdbDownloadFinished(res) => {
+                        d.set_adb_downloading(false);
+                        match res {
+                            Ok(path) => {
+                                adb_pump.set_adb_binary(Some(path.clone()));
+                                {
+                                    let mut st = state.borrow_mut();
+                                    st.config.custom_adb_path = None;
+                                    let _ = st.config.save();
+                                }
+                                d.set_adb_available(true);
+                                d.set_adb_path_display(SharedString::from(
+                                    path.display().to_string(),
+                                ));
+                                d.set_adb_download_status(SharedString::from(
+                                    "Official Android Platform-Tools installed! Connect your phone via USB or Wireless.",
+                                ));
+                                d.set_status_text(SharedString::from("ADB ready — scanning for phone"));
+                                d.set_device_detail(SharedString::from(
+                                    "Connect USB or scan QR code for Wireless Debugging",
+                                ));
+                                if d.get_active_tab() == 1 && !d.get_has_qr() {
+                                    start_pairing_flow();
+                                }
+                                let adb_start = adb_pump.clone();
+                                rt_pump.spawn(async move {
+                                    let _ = adb_start.ensure_server().await;
+                                });
+                            }
+                            Err(err) => {
+                                d.set_adb_download_status(SharedString::from(format!(
+                                    "Download failed: {err}"
+                                )));
+                                d.set_status_text(SharedString::from("ADB download failed"));
+                            }
                         }
                     }
                 }

@@ -28,7 +28,8 @@ $payloadFiles = @(
     @{ Src = (Join-Path $root "LICENSE");                           Name = "LICENSE.txt" },
     @{ Src = (Join-Path $root "NOTICE");                            Name = "NOTICE.txt" },
     @{ Src = (Join-Path $root "THIRD_PARTY_LICENSES.md");           Name = "THIRD_PARTY_LICENSES.md" },
-    @{ Src = (Join-Path $root "LICENSES\FFMPEG-LGPL-3.0.txt");      Name = "FFMPEG-LGPL-3.0.txt" }
+    @{ Src = (Join-Path $root "LICENSES\FFMPEG-LGPL-3.0.txt");      Name = "FFMPEG-LGPL-3.0.txt" },
+    @{ Src = (Join-Path $root "PRIVACY_POLICY.md");                 Name = "PRIVACY_POLICY.md" }
 )
 
 foreach ($item in $payloadFiles) {

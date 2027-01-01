@@ -2,11 +2,16 @@
 //! and QR/code wireless debugging pairing.
 
 pub mod discovery;
+pub mod downloader;
 pub mod pairing;
 pub mod protocol;
 pub mod sync;
 
 pub use discovery::{DiscoveredService, DiscoveryHandle, ServiceKind};
+pub use downloader::{
+    ANDROID_SDK_TERMS_URL, PLATFORM_TOOLS_URL, download_and_install_platform_tools,
+    managed_platform_tools_dir,
+};
 pub use pairing::{PairingQr, PairingSession};
 pub use protocol::{AdbClient, DeviceInfo, DeviceState, ShellOutput, ShellStream};
 

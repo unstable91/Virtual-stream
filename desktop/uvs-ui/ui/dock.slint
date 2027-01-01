@@ -256,10 +256,18 @@ export component DockWindow inherits Window {
     min-height: 500px;
     background: #111318;
 
-    // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps
+    // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps, 3 = About & Licenses
     in-out property <int> active_tab: 0;
     in-out property <image> brand_logo;
     in-out property <bool> has_brand_logo: false;
+    in-out property <string> app_version: "0.1.0";
+
+    // Microsoft Store compliant ADB onboarding state
+    in-out property <bool> adb_available: true;
+    in-out property <bool> adb_downloading: false;
+    in-out property <string> adb_path_display: "Detecting...";
+    in-out property <string> adb_download_status: "";
+    in-out property <string> ffmpeg_override_path: "";
 
     in-out property <string> device_name: "Searching for phone...";
     in-out property <string> device_detail: "Connect USB or Wireless debugging";
@@ -311,6 +319,11 @@ export component DockWindow inherits Window {
     callback disable_tcpip_usb();
     callback start_qr_pairing();
     callback manual_pair(string, string);
+    callback download_official_adb();
+    callback browse_adb_binary();
+    callback open_url(string);
+    callback open_ffmpeg_override_dir();
+    callback open_licenses_dir();
     callback close_all_windows();
     callback hide_window();
 
@@ -427,6 +440,84 @@ export component DockWindow inherits Window {
                 clicked => {
                     active_tab = 2;
                     root.tab_changed(2);
+                }
+            }
+            SegBtn {
+                horizontal-stretch: 1;
+                label: "About";
+                selected: active_tab == 3;
+                clicked => {
+                    active_tab = 3;
+                    root.tab_changed(3);
+                }
+            }
+        }
+
+        // ── First-Run Consent Banner (shown only when adb.exe is not yet installed) ──
+        if !adb_available && active_tab != 3: Rectangle {
+            border-radius: 12px;
+            background: #182032;
+            border-width: 1px;
+            border-color: #3B82F6;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                Text {
+                    text: "One-Time Setup: Android Platform-Tools (ADB)";
+                    color: #F9FAFB;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: "UnstableVS uses Google's official Android SDK Platform-Tools to connect over USB or local Wi-Fi. By downloading, you agree to the Android SDK License Agreement and fetch directly from dl.google.com.";
+                    color: #CBD5E1;
+                    font-size: 10.5px;
+                    wrap: word-wrap;
+                }
+
+                if adb_download_status != "": Text {
+                    text: adb_download_status;
+                    color: #93C5FD;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    ActionBtn {
+                        horizontal-stretch: 2;
+                        label: adb_downloading ? "Downloading from Google..." : "Download Official ADB (~7 MB)";
+                        accent: true;
+                        clicked => {
+                            if !adb_downloading {
+                                root.download_official_adb();
+                            }
+                        }
+                    }
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        label: "Locate adb.exe";
+                        clicked => { root.browse_adb_binary(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    TouchArea {
+                        height: 18px;
+                        mouse-cursor: pointer;
+                        clicked => { root.open_url("https://developer.android.com/studio/terms"); }
+                        Text {
+                            text: "Review Android SDK License Agreement ↗";
+                            color: #60A5FA;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
         }
@@ -850,6 +941,172 @@ export component DockWindow inherits Window {
             }
         }
 
+        // ── TAB 3: About, Privacy & Open-Source Licenses ────────────
+        if active_tab == 3: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 8px;
+                padding-right: 4px;
+
+                // App Identity
+                Rectangle {
+                    border-radius: 12px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text {
+                            text: "UnstableVS v" + app_version;
+                            color: #F9FAFB;
+                            font-size: 13.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Native Android-to-Windows 11 Virtual Phone & Continuity Engine · Copyright © 2026 Rupesh Ranjan";
+                            color: #9CA3AF;
+                            font-size: 10.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Local-First Privacy Policy
+                Rectangle {
+                    border-radius: 12px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: "Local-First Privacy";
+                            color: #F9FAFB;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "All video, audio, clipboard, and file traffic stays strictly over your local USB or Wi-Fi connection. Zero cloud servers, zero accounts, and zero telemetry.";
+                            color: #9CA3AF;
+                            font-size: 10.5px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: "Privacy Policy ↗";
+                                clicked => { root.open_url("https://github.com/unstable91/Virtual-stream/blob/main/PRIVACY_POLICY.md"); }
+                            }
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: "Open License Files";
+                                clicked => { root.open_licenses_dir(); }
+                            }
+                        }
+                    }
+                }
+
+                // Android Platform-Tools (ADB)
+                Rectangle {
+                    border-radius: 12px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: "Android SDK Platform-Tools (ADB)";
+                            color: #F9FAFB;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Active binary: " + adb_path_display;
+                            color: #9CA3AF;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                        }
+                        if adb_download_status != "": Text {
+                            text: adb_download_status;
+                            color: #93C5FD;
+                            font-size: 10.5px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: adb_downloading ? "Downloading..." : "Download Official ADB";
+                                accent: !adb_available;
+                                clicked => {
+                                    if !adb_downloading {
+                                        root.download_official_adb();
+                                    }
+                                }
+                            }
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: "Locate adb.exe...";
+                                clicked => { root.browse_adb_binary(); }
+                            }
+                        }
+                    }
+                }
+
+                // Open-Source Attribution & LGPL Compliance
+                Rectangle {
+                    border-radius: 12px;
+                    background: #171921;
+                    border-width: 1px;
+                    border-color: #242836;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: "Third-Party Attribution & LGPL-3.0";
+                            color: #F9FAFB;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "• Powered by Slint — Slint Royalty-Free Desktop License 2.0 (slint.dev)\n• FFmpeg (LGPL-3.0) — Dynamically linked unmodified LGPL build (avcodec-63, avutil-61, swresample-7). Drop ABI-compatible replacement DLLs into the override folder below.\n• scrcpy-server (Apache-2.0) — Modified fork (uvs-5.1) based on Genymobile/scrcpy.";
+                            color: #9CA3AF;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "FFmpeg override folder: " + ffmpeg_override_path;
+                            color: #6B7280;
+                            font-size: 9.5px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: "Open FFmpeg Folder";
+                                clicked => { root.open_ffmpeg_override_dir(); }
+                            }
+                            ActionBtn {
+                                horizontal-stretch: 1;
+                                label: "FFmpeg Source ↗";
+                                clicked => { root.open_url("https://git.ffmpeg.org/ffmpeg.git"); }
+                            }
+                            ActionBtn {
+                                label: "Slint ↗";
+                                min-width: 64px;
+                                clicked => { root.open_url("https://slint.dev/licensing"); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ── Bottom Bar ───────────────────────────────────────────────
         Rectangle {
             height: 30px;
@@ -905,7 +1162,7 @@ export component DockWindow inherits Window {
         }
 
         Text {
-            text: "Apache-2.0  ·  Powered by Slint  ·  FFmpeg (LGPL-3.0)";
+            text: "Powered by Slint  ·  FFmpeg (LGPL-3.0)  ·  Local-First Privacy";
             color: #4B5563;
             font-size: 9.5px;
             horizontal-alignment: center;

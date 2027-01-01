@@ -5361,12 +5361,15 @@ dependencies = [
 name = "uvs-adb"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "mdns-sd",
+ "parking_lot 0.13.0",
  "qrcode",
  "rand",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows 0.101.0",
 ]
 
 [[package]]

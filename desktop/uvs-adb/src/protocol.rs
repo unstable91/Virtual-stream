@@ -2,22 +2,37 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::RwLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 
 use crate::AdbError;
+use crate::downloader::managed_platform_tools_dir;
 use crate::sync;
 
 pub const DEFAULT_ADB_ADDR: &str = "127.0.0.1:5037";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Writable working directory for spawned `adb.exe` subprocesses.
+/// Essential for Microsoft Store MSIX packages where the app install directory is read-only.
+pub fn writable_adb_workdir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("UnstableVS");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 fn adb_cmd(bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
+    cmd.current_dir(writable_adb_workdir());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -113,7 +128,7 @@ impl ShellStream {
 #[derive(Debug, Clone)]
 pub struct AdbClient {
     addr: String,
-    adb_bin: Option<PathBuf>,
+    adb_bin: Arc<RwLock<Option<PathBuf>>>,
 }
 
 impl Default for AdbClient {
@@ -126,19 +141,45 @@ impl AdbClient {
     pub fn new() -> Self {
         Self {
             addr: DEFAULT_ADB_ADDR.to_string(),
-            adb_bin: find_adb_binary(),
+            adb_bin: Arc::new(RwLock::new(find_adb_binary())),
         }
     }
 
     pub fn with_addr(addr: impl Into<String>) -> Self {
         Self {
             addr: addr.into(),
-            adb_bin: find_adb_binary(),
+            adb_bin: Arc::new(RwLock::new(find_adb_binary())),
         }
     }
 
-    pub fn adb_binary(&self) -> Result<&Path, AdbError> {
-        self.adb_bin.as_deref().ok_or(AdbError::AdbBinaryNotFound)
+    /// Explicitly point this client at a user-selected or freshly downloaded `adb.exe`.
+    pub fn set_adb_binary(&self, path: Option<PathBuf>) {
+        *self.adb_bin.write() = path.filter(|p| p.is_file());
+    }
+
+    /// Re-scan standard locations (managed `%LOCALAPPDATA%`, exe dir, SDK, `PATH`) for `adb.exe`.
+    pub fn refresh_adb_binary(&self) -> Option<PathBuf> {
+        let found = find_adb_binary();
+        *self.adb_bin.write() = found.clone();
+        found
+    }
+
+    /// Return the currently resolved `adb.exe` path if present (re-probing if previously missing).
+    pub fn resolved_adb_path(&self) -> Option<PathBuf> {
+        if let Some(p) = self.adb_bin.read().clone()
+            && p.is_file()
+        {
+            return Some(p);
+        }
+        self.refresh_adb_binary()
+    }
+
+    pub fn is_adb_available(&self) -> bool {
+        self.resolved_adb_path().is_some()
+    }
+
+    pub fn adb_binary(&self) -> Result<PathBuf, AdbError> {
+        self.resolved_adb_path().ok_or(AdbError::AdbBinaryNotFound)
     }
 
     /// Connect to the ADB daemon, automatically starting it with `adb start-server` if needed.
@@ -151,7 +192,7 @@ impl AdbClient {
             self.addr
         );
         let bin = self.adb_binary()?;
-        let out = adb_cmd(bin)
+        let out = adb_cmd(&bin)
             .arg("start-server")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -225,7 +266,7 @@ impl AdbClient {
     /// Ask the ADB daemon to connect to a wireless debugging or TCP/IP 5555 endpoint (`ip:port`).
     pub async fn connect_wireless(&self, target: &str) -> Result<String, AdbError> {
         let bin = self.adb_binary()?;
-        let out = adb_cmd(bin)
+        let out = adb_cmd(&bin)
             .args(["connect", target])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -247,7 +288,7 @@ impl AdbClient {
     /// Disconnect a wireless ADB endpoint (`ip:port`).
     pub async fn disconnect_wireless(&self, target: &str) -> Result<(), AdbError> {
         let bin = self.adb_binary()?;
-        let _ = adb_cmd(bin)
+        let _ = adb_cmd(&bin)
             .args(["disconnect", target])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -289,7 +330,7 @@ impl AdbClient {
     /// Pair with an Android wireless debugging pairing endpoint (`ip:port` + 6-digit code).
     pub async fn pair_wireless(&self, target: &str, code: &str) -> Result<String, AdbError> {
         let bin = self.adb_binary()?;
-        let out = adb_cmd(bin)
+        let out = adb_cmd(&bin)
             .args(["pair", target, code])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -400,7 +441,7 @@ impl AdbClient {
     /// Query `adb mdns services` as a fallback when port 5353 is contended on Windows.
     pub async fn mdns_services_cli(&self) -> Result<Vec<(String, String, String)>, AdbError> {
         let bin = self.adb_binary()?;
-        let out = adb_cmd(bin)
+        let out = adb_cmd(&bin)
             .args(["mdns", "services"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -581,29 +622,34 @@ pub async fn probe_tcp_endpoint(endpoint: &str, timeout: Duration) -> bool {
         .is_ok_and(|r| r.is_ok())
 }
 
-/// Locate bundled or system `adb.exe`.
+/// Locate user-downloaded, bundled, or system `adb.exe`.
 pub fn find_adb_binary() -> Option<PathBuf> {
-    // 1. Next to current exe
+    // 1. User-managed Platform-Tools directory (Store MSIX consent download location)
+    let managed = managed_platform_tools_dir().join("adb.exe");
+    if managed.is_file() {
+        return Some(managed);
+    }
+    // 2. Next to current exe (standalone / portable builds)
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let p = dir.join("adb.exe");
-        if p.exists() {
+        if p.is_file() {
             return Some(p);
         }
     }
-    // 2. Repo-local third_party/adb/adb.exe
+    // 3. Repo-local third_party/adb/adb.exe (dev builds)
     if let Ok(cwd) = std::env::current_dir() {
         let p = cwd.join("third_party").join("adb").join("adb.exe");
-        if p.exists() {
+        if p.is_file() {
             return Some(p);
         }
     }
-    // 3. ANDROID_HOME / LOCALAPPDATA Android SDK
+    // 4. ANDROID_HOME / ANDROID_SDK_ROOT / LOCALAPPDATA Android SDK
     for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Ok(sdk) = std::env::var(var) {
             let p = PathBuf::from(sdk).join("platform-tools").join("adb.exe");
-            if p.exists() {
+            if p.is_file() {
                 return Some(p);
             }
         }
@@ -614,19 +660,19 @@ pub fn find_adb_binary() -> Option<PathBuf> {
             .join("Sdk")
             .join("platform-tools")
             .join("adb.exe");
-        if p.exists() {
+        if p.is_file() {
             return Some(p);
         }
     }
-    // 4. PATH lookup
+    // 5. PATH lookup
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let p = dir.join("adb.exe");
-            if p.exists() {
+            if p.is_file() {
                 return Some(p);
             }
         }
     }
-    warn!("Could not find adb.exe in exe dir, third_party/adb, SDK, or PATH");
+    warn!("Could not find adb.exe in managed dir, exe dir, third_party/adb, SDK, or PATH");
     None
 }

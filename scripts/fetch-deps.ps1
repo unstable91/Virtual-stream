@@ -50,6 +50,36 @@ if ($Force -or -not (Test-Path (Join-Path $ffDir "bin\avcodec-*.dll"))) {
     Write-Host "FFmpeg already present ($ffDir)"
 }
 
+# Regenerate MSVC short-format import libraries from *.def so MSVC /DELAYLOAD works cleanly
+# (BtbN ships GNU dlltool long-format .lib files which link.exe cannot delay-load).
+$libExe = Get-Command lib.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+if (-not $libExe) {
+    $vsLib = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\lib.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if ($vsLib) { $libExe = $vsLib }
+}
+if (-not $libExe -and (Test-Path "C:\Program Files\LLVM\bin\llvm-lib.exe")) {
+    $libExe = "C:\Program Files\LLVM\bin\llvm-lib.exe"
+}
+$ffLibDir = Join-Path $ffDir "lib"
+if ($libExe -and (Test-Path $ffLibDir)) {
+    Write-Host "Generating MSVC short-format FFmpeg import libs via $(Split-Path -Leaf $libExe)..."
+    Get-ChildItem $ffLibDir -Filter "*-*.def" | ForEach-Object {
+        $dllName = "$($_.BaseName).dll"
+        $baseName = ($_.BaseName -split '-')[0]
+        $outLib = Join-Path $ffLibDir "$baseName.lib"
+        $tmpDef = Join-Path $env:TEMP "uvs_$($_.Name)"
+        $raw = Get-Content $_.FullName -Raw
+        if ($raw -notmatch '(?m)^\s*LIBRARY\s+') {
+            $raw = "LIBRARY $dllName`r`n$raw"
+        }
+        [System.IO.File]::WriteAllText($tmpDef, $raw, (New-Object System.Text.UTF8Encoding($false)))
+        & $libExe /NOLOGO "/DEF:$tmpDef" /MACHINE:X64 "/OUT:$outLib" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed generating MSVC import lib for $dllName" }
+        Remove-Item $tmpDef, ($outLib -replace '\.lib$', '.exp') -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # ---------------------------------------------------------------- adb
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA "Android\Sdk" }
 $pt = Join-Path $sdk "platform-tools"

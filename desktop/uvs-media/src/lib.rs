@@ -8,7 +8,9 @@ pub mod renderer;
 
 pub use audio::AudioPlayer;
 pub use d3d::D3DContext;
-pub use decoder::{DecodedFrame, VideoDecoder};
+pub use decoder::{
+    DecodedFrame, FFMPEG_OVERRIDE_DLLS, VideoDecoder, ffmpeg_override_dir, preload_ffmpeg_overrides,
+};
 pub use renderer::{HighResPacer, RenderStats, VideoRenderer};
 
 #[derive(Debug, thiserror::Error)]

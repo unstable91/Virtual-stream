@@ -23,12 +23,15 @@ Third-Party Notices & Attributions
    Prebuilt LGPL binaries: https://github.com/BtbN/FFmpeg-Builds ("lgpl-shared" variant;
    no GPL components are linked).
    Corresponding source code: https://git.ffmpeg.org/ffmpeg.git
-   Users may replace these DLLs in the installation directory (%LOCALAPPDATA%\UnstableVS\)
-   with any ABI-compatible FFmpeg build per LGPL v3 Section 4.
+   Users may replace these DLLs by placing any ABI-compatible FFmpeg build in
+   %LOCALAPPDATA%\UnstableVS\ffmpeg\ (loaded ahead of bundled delay-loaded DLLs
+   in both Microsoft Store MSIX and standalone builds per LGPL v3 Section 4).
 
 3. Android SDK Platform-Tools (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll)
    Copyright (C) The Android Open Source Project
-   Redistributed unmodified under the Android Software Development Kit License Agreement.
+   Not bundled in Microsoft Store MSIX packages. Obtained directly from Google
+   by the user with explicit consent under the Android Software Development Kit
+   License Agreement (https://developer.android.com/studio/terms).
    Upstream: https://developer.android.com/tools/releases/platform-tools
 
 4. Slint UI Toolkit (slint / slint-build)

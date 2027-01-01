@@ -186,7 +186,17 @@ fn main() -> Result<()> {
         .with_target(false)
         .init();
 
+    // Pre-load any user-supplied LGPL FFmpeg replacement DLLs from `%LOCALAPPDATA%\UnstableVS\ffmpeg\`
+    // before Windows resolves the delay-loaded FFmpeg imports (LGPL-3.0 §4 MSIX compliance).
+    uvs_media::preload_ffmpeg_overrides();
+
     let adb = AdbClient::new();
+    if let Some(custom) = AppConfig::load().custom_adb_path {
+        let p = std::path::PathBuf::from(custom);
+        if p.is_file() {
+            adb.set_adb_binary(Some(p));
+        }
+    }
 
     // No subcommand -> launch the native Windows 11 GUI App Dock + System Tray directly!
     let Some(command) = cli.command else {

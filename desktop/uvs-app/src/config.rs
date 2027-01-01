@@ -36,6 +36,9 @@ pub struct AppConfig {
     /// Saved `adb tcpip 5555` wireless endpoint (e.g. `192.168.43.1:5555` over mobile hotspot).
     #[serde(default)]
     pub last_tcpip_endpoint: Option<String>,
+    /// Optional user-selected `adb.exe` path (for Android Studio / custom SDK installs).
+    #[serde(default)]
+    pub custom_adb_path: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -55,6 +58,7 @@ impl Default for AppConfig {
             turn_screen_off: false,
             debug_hud: false,
             last_tcpip_endpoint: None,
+            custom_adb_path: None,
         }
     }
 }

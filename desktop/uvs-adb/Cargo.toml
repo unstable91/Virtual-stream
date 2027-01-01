@@ -8,6 +8,15 @@ license.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+parking_lot.workspace = true
+flate2.workspace = true
 mdns-sd.workspace = true
 qrcode.workspace = true
 rand = "0.10"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+]

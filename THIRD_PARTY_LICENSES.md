@@ -14,12 +14,12 @@ This document lists every vendored component, redistributed runtime binary, and 
 
 ---
 
-## 2. Redistributed Runtime Binaries (Bundled in `UnstableVS-Setup.exe`)
+## 2. Redistributed Runtime Binaries
 
 | Component | Files | Upstream | License | Compliance Notes |
 |---|---|---|---|---|
-| **FFmpeg** (n9.1 `lgpl-shared`) | `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll` | https://ffmpeg.org/ ([BtbN builds](https://github.com/BtbN/FFmpeg-Builds)) | **LGPL-3.0** ([text](LICENSES/FFMPEG-LGPL-3.0.txt)) | Dynamically linked unmodified LGPL-only build (zero GPL libraries linked). Users can freely replace these DLLs inside `%LOCALAPPDATA%\UnstableVS\` with any ABI-compatible FFmpeg build per LGPL v3 §4. Source: https://git.ffmpeg.org/ffmpeg.git |
-| **Android SDK Platform-Tools** | `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll` | https://developer.android.com/tools/releases/platform-tools | Android SDK License Agreement | Unmodified official Google Platform-Tools binaries fetched via `scripts/fetch-deps.ps1`. |
+| **FFmpeg** (n9.1 `lgpl-shared`) | `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll` | https://ffmpeg.org/ ([BtbN builds](https://github.com/BtbN/FFmpeg-Builds)) | **LGPL-3.0** ([text](LICENSES/FFMPEG-LGPL-3.0.txt)) | Dynamically linked and delay-loaded unmodified LGPL-only build (zero GPL libraries linked). Users can freely replace these DLLs by dropping ABI-compatible FFmpeg DLLs into `%LOCALAPPDATA%\UnstableVS\ffmpeg\` (supported in both Microsoft Store MSIX and standalone builds per LGPL v3 §4). Source: https://git.ffmpeg.org/ffmpeg.git |
+| **Android SDK Platform-Tools** | `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll` | https://developer.android.com/tools/releases/platform-tools | Android SDK License Agreement | **Not bundled in Microsoft Store MSIX builds.** On first run, users may locate an existing `adb.exe` or explicitly consent to download official Platform-Tools directly from Google (`dl.google.com`) into `%LOCALAPPDATA%\UnstableVS\platform-tools\`. |
 
 > **Note:** Runtime binaries in `third_party/` and generated build outputs in `dist/` and `target/` are **not committed** to the Git repository; contributors fetch them cleanly via `scripts/fetch-deps.ps1`.
 
