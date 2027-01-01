@@ -33,6 +33,7 @@ use crate::session::{LaunchOptions, SessionHost, run_server_query, run_window_se
 
 enum UiUpdate {
     DeviceChanged(Option<DeviceInfo>),
+    DeviceUnauthorized(String),
     AppsLoaded {
         apps: Vec<CachedApp>,
         icons_done: bool,
@@ -49,7 +50,10 @@ enum UiUpdate {
         endpoint: Option<String>,
         switch_to_wireless: Option<String>,
     },
-    AdbDownloadProgress(String),
+    AdbDownloadProgress {
+        text: String,
+        fraction: f32,
+    },
     AdbDownloadFinished(Result<std::path::PathBuf, String>),
 }
 
@@ -235,11 +239,12 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let resolved_adb = adb.resolved_adb_path();
         dock.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
         dock.set_adb_available(resolved_adb.is_some());
+        dock.set_wizard_step(if resolved_adb.is_some() { 1 } else { 0 });
         dock.set_adb_path_display(SharedString::from(
             resolved_adb
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "Not installed — click Download Official ADB".to_string()),
+                .unwrap_or_else(|| "Not installed yet".to_string()),
         ));
         dock.set_ffmpeg_override_path(SharedString::from(
             uvs_media::ffmpeg_override_dir().display().to_string(),
@@ -458,32 +463,47 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                 }
             });
 
-            let mut last_serial: Option<String> = None;
+            let mut last_state: Option<(bool, Option<String>)> = None;
             let mut first_check = true;
             loop {
                 if !adb.is_adb_available() {
-                    if first_check || last_serial.is_some() {
+                    let cur = (false, None);
+                    if first_check || last_state.as_ref() != Some(&cur) {
                         first_check = false;
-                        last_serial = None;
+                        last_state = Some(cur);
                         let _ = ui_tx.send(UiUpdate::DeviceChanged(None));
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 }
 
-                let mut online = adb.list_devices().await.ok().and_then(|devs| {
+                let devs = adb.list_devices().await.unwrap_or_default();
+                let mut online = {
                     let ready: Vec<DeviceInfo> = devs
-                        .into_iter()
+                        .iter()
                         .filter(|d| d.state == DeviceState::Device)
+                        .cloned()
                         .collect();
                     ready
                         .iter()
                         .find(|d| d.is_wireless())
                         .or_else(|| ready.first())
                         .cloned()
-                });
+                };
+                let unauthorized_serial = if online.is_none() {
+                    devs.iter()
+                        .find(|d| {
+                            matches!(
+                                d.state,
+                                DeviceState::Unauthorized | DeviceState::Authorizing
+                            )
+                        })
+                        .map(|d| d.serial.clone())
+                } else {
+                    None
+                };
 
-                if online.is_none() {
+                if online.is_none() && unauthorized_serial.is_none() {
                     let mut candidates: Vec<String> = Vec::new();
                     if let Some(saved) = AppConfig::load().last_tcpip_endpoint {
                         candidates.push(saved);
@@ -498,8 +518,8 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                         if probe_tcp_endpoint(&ep, Duration::from_millis(600)).await
                             && adb.connect_wireless(&ep).await.is_ok()
                         {
-                            online = adb.list_devices().await.ok().and_then(|devs| {
-                                devs.into_iter().find(|d| d.state == DeviceState::Device)
+                            online = adb.list_devices().await.ok().and_then(|dlist| {
+                                dlist.into_iter().find(|d| d.state == DeviceState::Device)
                             });
                             if online.is_some() {
                                 break;
@@ -508,13 +528,29 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     }
                 }
 
-                let cur_serial = online.as_ref().map(|d| d.serial.clone());
-                if first_check || cur_serial != last_serial {
-                    first_check = false;
-                    last_serial = cur_serial;
-                    let _ = ui_tx.send(UiUpdate::DeviceChanged(online));
+                if let Some(dev) = online {
+                    let cur = (false, Some(dev.serial.clone()));
+                    if first_check || last_state.as_ref() != Some(&cur) {
+                        first_check = false;
+                        last_state = Some(cur);
+                        let _ = ui_tx.send(UiUpdate::DeviceChanged(Some(dev)));
+                    }
+                } else if let Some(unauth) = unauthorized_serial {
+                    let cur = (true, Some(unauth.clone()));
+                    if first_check || last_state.as_ref() != Some(&cur) {
+                        first_check = false;
+                        last_state = Some(cur);
+                        let _ = ui_tx.send(UiUpdate::DeviceUnauthorized(unauth));
+                    }
+                } else {
+                    let cur = (false, None);
+                    if first_check || last_state.as_ref() != Some(&cur) {
+                        first_check = false;
+                        last_state = Some(cur);
+                        let _ = ui_tx.send(UiUpdate::DeviceChanged(None));
+                    }
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         });
     }
@@ -907,8 +943,9 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     return;
                 }
                 d.set_adb_downloading(true);
+                d.set_adb_download_progress(0.05);
                 d.set_adb_download_status(SharedString::from(
-                    "Connecting to dl.google.com over HTTPS...",
+                    "Connecting to Google (dl.google.com)...",
                 ));
             }
             let ui_tx = ui_tx.clone();
@@ -919,18 +956,22 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     let mb_done = done as f64 / (1024.0 * 1024.0);
                     if let Some(tot) = total {
                         let pct = ((done * 100) / tot.max(1)).min(100);
-                        if pct != last_pct && (pct == 100 || pct % 4 == 0) {
+                        if pct != last_pct && (pct == 100 || pct % 3 == 0) {
                             last_pct = pct;
                             let mb_tot = tot as f64 / (1024.0 * 1024.0);
-                            let _ = ui_tx.send(UiUpdate::AdbDownloadProgress(format!(
-                                "Downloading official Platform-Tools: {mb_done:.1} / {mb_tot:.1} MB ({pct}%)"
-                            )));
+                            let _ = ui_tx.send(UiUpdate::AdbDownloadProgress {
+                                text: format!(
+                                    "Downloading connection driver: {mb_done:.1} / {mb_tot:.1} MB ({pct}%)"
+                                ),
+                                fraction: (done as f32 / tot.max(1) as f32).clamp(0.05, 1.0),
+                            });
                         }
                     } else if done / (256 * 1024) != last_pct {
                         last_pct = done / (256 * 1024);
-                        let _ = ui_tx.send(UiUpdate::AdbDownloadProgress(format!(
-                            "Downloading official Platform-Tools: {mb_done:.1} MB..."
-                        )));
+                        let _ = ui_tx.send(UiUpdate::AdbDownloadProgress {
+                            text: format!("Downloading connection driver: {mb_done:.1} MB..."),
+                            fraction: ((mb_done as f32) / 8.0).clamp(0.05, 0.95),
+                        });
                     }
                 });
                 let _ = ui_tx.send(UiUpdate::AdbDownloadFinished(
@@ -959,8 +1000,11 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     d.set_adb_available(true);
                     d.set_adb_path_display(SharedString::from(path.display().to_string()));
                     d.set_adb_download_status(SharedString::from(
-                        "ADB configured — searching for Android devices...",
+                        "Connection driver ready! Follow the steps to connect your phone.",
                     ));
+                    if d.get_wizard_step() == 0 {
+                        d.set_wizard_step(1);
+                    }
                 }
                 let adb = adb.clone();
                 rt.spawn(async move {
@@ -1031,7 +1075,6 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
         let rt_pump = rt.clone();
         let refresh_grid = refresh_grid.clone();
         let launch_session = launch_session.clone();
-        let start_pairing_flow = start_pairing_flow.clone();
 
         pump_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
             while activate_rx.try_recv().is_ok() {
@@ -1076,11 +1119,17 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     }
                     TrayAction::ShowPairing => {
                         if let Some(d) = dock_weak.upgrade() {
+                            if !d.get_adb_available() {
+                                d.set_wizard_step(0);
+                            } else if d.get_device_connected() {
+                                d.set_wizard_step(4);
+                            } else {
+                                d.set_wizard_step(1);
+                            }
                             d.set_active_tab(1);
                             let _ = d.show();
                             state.borrow_mut().settings_visible = true;
                         }
-                        start_pairing_flow();
                     }
                     TrayAction::LaunchPhoneScreen => {
                         launch_session(None);
@@ -1107,6 +1156,9 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             "USB Debugging"
                         };
                         d.set_device_connected(true);
+                        d.set_device_unauthorized(false);
+                        d.set_device_is_wireless(dev.is_wireless());
+                        d.set_wizard_step(4);
                         d.set_device_name(SharedString::from(model));
                         d.set_device_detail(SharedString::from(format!("{mode} • {}", dev.serial)));
                         let should_auto_start = {
@@ -1128,17 +1180,39 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             }
                         }
                     }
+                    UiUpdate::DeviceUnauthorized(_serial) => {
+                        d.set_device_connected(false);
+                        d.set_device_unauthorized(true);
+                        d.set_device_is_wireless(false);
+                        d.set_device_name(SharedString::from("Phone Detected"));
+                        d.set_device_detail(SharedString::from(
+                            "Unlock your phone and tap Allow on the USB debugging popup",
+                        ));
+                        d.set_active_tab(1);
+                        d.set_connect_mode(0);
+                        d.set_wizard_step(3);
+                        if !state.borrow().settings_visible {
+                            let _ = d.show();
+                            state.borrow_mut().settings_visible = true;
+                        }
+                    }
                     UiUpdate::DeviceChanged(None) => {
                         d.set_device_connected(false);
+                        d.set_device_unauthorized(false);
+                        d.set_device_is_wireless(false);
                         d.set_device_name(SharedString::from("Virtual Stream"));
                         if d.get_adb_available() {
                             d.set_device_detail(SharedString::from(
-                                "Connect USB or scan QR code for Wireless Debugging",
+                                "Follow the quick setup guide to connect your phone",
                             ));
+                            if d.get_wizard_step() == 4 {
+                                d.set_wizard_step(3);
+                            }
                         } else {
                             d.set_device_detail(SharedString::from(
-                                "One-time setup: download official Android Platform-Tools below",
+                                "One-time setup: install the Android connection driver",
                             ));
+                            d.set_wizard_step(0);
                         }
                         let show_pair = {
                             let mut st = state.borrow_mut();
@@ -1146,13 +1220,11 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             !st.auto_started_once && !st.settings_visible
                         };
                         if show_pair {
-                            // No phone found on startup: show the Wireless/Setup tab cleanly.
+                            // No phone found on startup: open the guided Windows-style setup wizard.
+                            d.set_wizard_step(if d.get_adb_available() { 1 } else { 0 });
                             d.set_active_tab(1);
                             let _ = d.show();
                             state.borrow_mut().settings_visible = true;
-                            if d.get_adb_available() {
-                                start_pairing_flow();
-                            }
                         }
                     }
                     UiUpdate::AppsLoaded { apps, icons_done } => {
@@ -1207,8 +1279,9 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                             launch_session(None);
                         }
                     }
-                    UiUpdate::AdbDownloadProgress(msg) => {
-                        d.set_adb_download_status(SharedString::from(msg));
+                    UiUpdate::AdbDownloadProgress { text, fraction } => {
+                        d.set_adb_download_progress(fraction);
+                        d.set_adb_download_status(SharedString::from(text));
                     }
                     UiUpdate::AdbDownloadFinished(res) => {
                         d.set_adb_downloading(false);
@@ -1221,18 +1294,19 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                                     let _ = st.config.save();
                                 }
                                 d.set_adb_available(true);
+                                d.set_adb_download_progress(1.0);
                                 d.set_adb_path_display(SharedString::from(
                                     path.display().to_string(),
                                 ));
-                                d.set_adb_download_status(SharedString::from(
-                                    "Official Android Platform-Tools installed! Connect your phone via USB or Wireless.",
+                                d.set_adb_download_status(SharedString::from("Driver ready!"));
+                                d.set_status_text(SharedString::from(
+                                    "Driver ready — follow Step 1",
                                 ));
-                                d.set_status_text(SharedString::from("ADB ready — scanning for phone"));
                                 d.set_device_detail(SharedString::from(
-                                    "Connect USB or scan QR code for Wireless Debugging",
+                                    "Follow the quick setup guide to connect your phone",
                                 ));
-                                if d.get_active_tab() == 1 && !d.get_has_qr() {
-                                    start_pairing_flow();
+                                if d.get_wizard_step() == 0 {
+                                    d.set_wizard_step(1);
                                 }
                                 let adb_start = adb_pump.clone();
                                 rt_pump.spawn(async move {

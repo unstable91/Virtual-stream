@@ -35,6 +35,8 @@ component SegBtn inherits Rectangle {
     border-width: 1px;
     border-color: selected ? #3B82F6 : #2C303F;
 
+    animate background, border-color { duration: 160ms; easing: ease-out; }
+
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -95,6 +97,8 @@ component ToggleRow inherits Rectangle {
             border-radius: 11px;
             background: checked ? #2563EB : #2D3242;
 
+            animate background { duration: 160ms; easing: ease-out; }
+
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
@@ -110,6 +114,8 @@ component ToggleRow inherits Rectangle {
                 height: 18px;
                 border-radius: 9px;
                 background: #FFFFFF;
+
+                animate x { duration: 160ms; easing: ease-out; }
             }
         }
     }
@@ -118,19 +124,24 @@ component ToggleRow inherits Rectangle {
 component ActionBtn inherits Rectangle {
     in property <string> label;
     in property <bool> accent: false;
+    in property <bool> enabled: true;
     callback clicked();
 
-    height: 32px;
+    height: 34px;
     min-width: 78px;
     border-radius: 8px;
-    background: accent
-        ? (ta.pressed ? #1D4ED8 : (ta.has-hover ? #3B82F6 : #2563EB))
-        : (ta.pressed ? #303444 : (ta.has-hover ? #282C3A : #1E202A));
+    background: !enabled ? #1A1D26
+        : accent
+            ? (ta.pressed ? #1D4ED8 : (ta.has-hover ? #3B82F6 : #2563EB))
+            : (ta.pressed ? #303444 : (ta.has-hover ? #282C3A : #1E202A));
     border-width: 1px;
-    border-color: accent ? #60A5FA : #2E3242;
+    border-color: !enabled ? #252936 : (accent ? #60A5FA : #2E3242);
+
+    animate background, border-color { duration: 140ms; easing: ease-out; }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 
@@ -139,9 +150,613 @@ component ActionBtn inherits Rectangle {
         padding-right: 12px;
         Text {
             text: root.label;
+            color: enabled ? #F3F4F6 : #6B7280;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component StepItem inherits HorizontalLayout {
+    in property <string> num;
+    in property <string> headline;
+    in property <string> detail;
+
+    spacing: 10px;
+    alignment: start;
+
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        y: 1px;
+        border-radius: 11px;
+        background: #1E3A8A;
+        border-width: 1px;
+        border-color: #3B82F6;
+
+        Text {
+            text: root.num;
+            color: #DBEAFE;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.headline;
             color: #F3F4F6;
             font-size: 12px;
             font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: #9CA3AF;
+            font-size: 10.5px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// ── Animated OOBE Illustration 0: PC <-> Phone Driver Bridge ────────
+component DriverSetupAnim inherits Rectangle {
+    height: 118px;
+    border-radius: 12px;
+    background: #131826;
+    border-width: 1px;
+    border-color: #22304D;
+    clip: true;
+
+    property <float> phase: Math.mod(animation-tick() / 1ms, 2200) / 2200.0;
+
+    // Laptop on the left
+    Rectangle {
+        x: parent.width / 2 - 118px;
+        y: 30px;
+        width: 68px;
+        height: 46px;
+        border-radius: 6px;
+        background: #1E293B;
+        border-width: 1.5px;
+        border-color: #475569;
+
+        Rectangle {
+            x: 5px;
+            y: 5px;
+            width: 58px;
+            height: 36px;
+            border-radius: 3px;
+            background: #0F172A;
+
+            Text {
+                text: "PC";
+                color: #93C5FD;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Rectangle {
+        x: parent.width / 2 - 126px;
+        y: 78px;
+        width: 84px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: #475569;
+    }
+
+    // Animated flowing data dots between PC and Phone
+    Rectangle {
+        x: parent.width / 2 - 36px + 68px * phase;
+        y: 51px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: #38BDF8;
+        opacity: phase < 0.15 ? (phase / 0.15) : (phase > 0.85 ? ((1.0 - phase) / 0.15) : 1.0);
+    }
+    Rectangle {
+        x: parent.width / 2 - 36px + 68px * Math.mod(phase + 0.5, 1.0);
+        y: 52px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #60A5FA;
+        opacity: 0.65;
+    }
+
+    // Phone on the right
+    Rectangle {
+        x: parent.width / 2 + 54px;
+        y: 22px;
+        width: 48px;
+        height: 74px;
+        border-radius: 10px;
+        background: #1E293B;
+        border-width: 1.5px;
+        border-color: #3B82F6;
+
+        Rectangle {
+            x: 4px;
+            y: 7px;
+            width: 40px;
+            height: 60px;
+            border-radius: 6px;
+            background: #0F172A;
+
+            Text {
+                text: "ADB";
+                color: #38BDF8;
+                font-size: 10px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// ── Animated OOBE Illustration 1: Tap "Build number" 7 times ────────
+component DevOptionsAnim inherits Rectangle {
+    height: 146px;
+    border-radius: 12px;
+    background: #131826;
+    border-width: 1px;
+    border-color: #22304D;
+    clip: true;
+
+    // 4.8s cycle: 7 taps (0..3.5s, 0.5s each) then "You are now a developer!" toast (3.5..4.8s)
+    property <float> t: Math.mod(animation-tick() / 1ms, 4800) / 1000.0;
+    property <bool> done_phase: t >= 3.5;
+    property <int> tap_num: done_phase ? 7 : Math.min(7, Math.floor(t / 0.5) + 1);
+    property <float> tap_sub: Math.mod(t, 0.5) / 0.5;
+
+    // Phone frame
+    Rectangle {
+        x: parent.width / 2 - 84px;
+        y: 12px;
+        width: 168px;
+        height: 122px;
+        border-radius: 14px;
+        background: #0E1118;
+        border-width: 2px;
+        border-color: done_phase ? #22C55E : #334155;
+
+        animate border-color { duration: 220ms; }
+
+        // Mini phone top bar
+        Text {
+            x: 12px;
+            y: 9px;
+            text: "←  About phone";
+            color: #94A3B8;
+            font-size: 9.5px;
+            font-weight: 600;
+        }
+
+        // Row 1 (muted)
+        Rectangle {
+            x: 10px;
+            y: 28px;
+            width: 148px;
+            height: 20px;
+            border-radius: 5px;
+            background: #151924;
+            Text {
+                x: 8px;
+                y: 4px;
+                text: "Android version";
+                color: #64748B;
+                font-size: 9px;
+            }
+        }
+
+        // Row 2: Highlighted "Build number" with pulsing tap ring
+        Rectangle {
+            x: 10px;
+            y: 53px;
+            width: 148px;
+            height: 30px;
+            border-radius: 6px;
+            background: (!done_phase && tap_sub < 0.35) ? #1E3A8A : #192236;
+            border-width: 1.5px;
+            border-color: done_phase ? #22C55E : #3B82F6;
+
+            Text {
+                x: 8px;
+                y: 4px;
+                text: "Build number";
+                color: #F8FAFC;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            Text {
+                x: 8px;
+                y: 16px;
+                text: "Tap 7 times";
+                color: #93C5FD;
+                font-size: 8.5px;
+            }
+
+            // Counter pill on the right
+            Rectangle {
+                x: 106px;
+                y: 6px;
+                width: 34px;
+                height: 18px;
+                border-radius: 9px;
+                background: done_phase ? #16A34A : #2563EB;
+                Text {
+                    text: tap_num + "/7";
+                    color: #FFFFFF;
+                    font-size: 9px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Expanding finger-tap ripple ring
+            if !done_phase: Rectangle {
+                x: 74px - (6px + 18px * tap_sub);
+                y: 15px - (6px + 18px * tap_sub);
+                width: (6px + 18px * tap_sub) * 2;
+                height: (6px + 18px * tap_sub) * 2;
+                border-radius: 6px + 18px * tap_sub;
+                border-width: 2px;
+                border-color: #60A5FA;
+                background: transparent;
+                opacity: Math.max(0.0, 1.0 - tap_sub);
+            }
+        }
+
+        // Bottom toast confirmation
+        Rectangle {
+            x: 16px;
+            y: 91px;
+            width: 136px;
+            height: 22px;
+            border-radius: 11px;
+            background: done_phase ? #14532D : #1E293B;
+            border-width: 1px;
+            border-color: done_phase ? #22C55E : #334155;
+
+            Text {
+                text: done_phase ? "✓ You are now a developer!" : "Keep tapping… (" + (7 - tap_num) + " left)";
+                color: done_phase ? #86EFAC : #CBD5E1;
+                font-size: 8.8px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// ── Animated OOBE Illustration 2: Turn On Debugging Switches ────────
+component DebugToggleAnim inherits Rectangle {
+    height: 146px;
+    border-radius: 12px;
+    background: #131826;
+    border-width: 1px;
+    border-color: #22304D;
+    clip: true;
+
+    // 3.8s loop: 0..0.9s both off, 0.9..1.9s USB ON, 1.9..3.4s both ON, 3.4..3.8s reset
+    property <float> t: Math.mod(animation-tick() / 1ms, 3800) / 1000.0;
+    property <bool> usb_on: t >= 0.7 && t < 3.45;
+    property <bool> wifi_on: t >= 1.7 && t < 3.45;
+
+    Rectangle {
+        x: parent.width / 2 - 96px;
+        y: 12px;
+        width: 192px;
+        height: 122px;
+        border-radius: 14px;
+        background: #0E1118;
+        border-width: 2px;
+        border-color: (usb_on && wifi_on) ? #22C55E : #334155;
+
+        animate border-color { duration: 240ms; }
+
+        Text {
+            x: 12px;
+            y: 9px;
+            text: "←  Developer options";
+            color: #94A3B8;
+            font-size: 9.5px;
+            font-weight: 600;
+        }
+
+        // Row 1: USB debugging
+        Rectangle {
+            x: 10px;
+            y: 30px;
+            width: 172px;
+            height: 36px;
+            border-radius: 8px;
+            background: usb_on ? #14263B : #151924;
+            border-width: 1px;
+            border-color: usb_on ? #3B82F6 : #242B3D;
+
+            animate background, border-color { duration: 220ms; }
+
+            Text {
+                x: 10px;
+                y: 6px;
+                text: "USB debugging";
+                color: #F8FAFC;
+                font-size: 10.5px;
+                font-weight: 700;
+            }
+            Text {
+                x: 10px;
+                y: 20px;
+                text: "Required for USB & Hotspot";
+                color: #94A3B8;
+                font-size: 8.5px;
+            }
+
+            Rectangle {
+                x: 128px;
+                y: 9px;
+                width: 34px;
+                height: 18px;
+                border-radius: 9px;
+                background: usb_on ? #22C55E : #334155;
+                animate background { duration: 220ms; easing: ease-out; }
+
+                Rectangle {
+                    x: usb_on ? 18px : 2px;
+                    y: 2px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: #FFFFFF;
+                    animate x { duration: 220ms; easing: ease-out; }
+                }
+            }
+        }
+
+        // Row 2: Wireless debugging
+        Rectangle {
+            x: 10px;
+            y: 74px;
+            width: 172px;
+            height: 36px;
+            border-radius: 8px;
+            background: wifi_on ? #14263B : #151924;
+            border-width: 1px;
+            border-color: wifi_on ? #38BDF8 : #242B3D;
+
+            animate background, border-color { duration: 220ms; }
+
+            Text {
+                x: 10px;
+                y: 6px;
+                text: "Wireless debugging";
+                color: #F8FAFC;
+                font-size: 10.5px;
+                font-weight: 700;
+            }
+            Text {
+                x: 10px;
+                y: 20px;
+                text: "Optional for Wi-Fi QR pairing";
+                color: #94A3B8;
+                font-size: 8.5px;
+            }
+
+            Rectangle {
+                x: 128px;
+                y: 9px;
+                width: 34px;
+                height: 18px;
+                border-radius: 9px;
+                background: wifi_on ? #22C55E : #334155;
+                animate background { duration: 220ms; easing: ease-out; }
+
+                Rectangle {
+                    x: wifi_on ? 18px : 2px;
+                    y: 2px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: #FFFFFF;
+                    animate x { duration: 220ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+}
+
+// ── Animated OOBE Illustration 3: Plug USB Cable & Tap Allow ────────
+component UsbPlugAnim inherits Rectangle {
+    in property <bool> unauthorized: false;
+
+    height: 132px;
+    border-radius: 12px;
+    background: unauthorized ? #241D11 : #131826;
+    border-width: 1px;
+    border-color: unauthorized ? #F59E0B : #22304D;
+    clip: true;
+
+    // 3.6s loop: cable slides in (0..1.2s), plugged in + "Tap Allow" glows (1.2..3.2s)
+    property <float> t: Math.mod(animation-tick() / 1ms, 3600) / 1000.0;
+    property <float> slide: unauthorized ? 1.0 : Math.min(1.0, t / 1.1);
+    property <bool> show_allow: unauthorized || (t >= 1.1 && t < 3.2);
+    property <float> pulse: 0.5 + 0.5 * Math.sin((animation-tick() / 1ms) * 0.36deg);
+
+    // PC on the left
+    Rectangle {
+        x: parent.width / 2 - 144px;
+        y: 34px;
+        width: 64px;
+        height: 46px;
+        border-radius: 6px;
+        background: #1E293B;
+        border-width: 1.5px;
+        border-color: #475569;
+
+        Text {
+            text: "PC";
+            color: #93C5FD;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        x: parent.width / 2 - 152px;
+        y: 82px;
+        width: 80px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: #475569;
+    }
+
+    // Animated USB cable extending smoothly from PC to Phone
+    Rectangle {
+        x: parent.width / 2 - 80px;
+        y: 56px;
+        width: 34px + 54px * slide;
+        height: 4px;
+        border-radius: 2px;
+        background: show_allow ? #38BDF8 : #60A5FA;
+    }
+    // USB connector tip
+    Rectangle {
+        x: parent.width / 2 - 48px + 54px * slide;
+        y: 51px;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        background: show_allow ? #38BDF8 : #94A3B8;
+    }
+
+    // Phone on the right with "Allow USB debugging?" prompt
+    Rectangle {
+        x: parent.width / 2 + 20px;
+        y: 12px;
+        width: 128px;
+        height: 108px;
+        border-radius: 13px;
+        background: #0E1118;
+        border-width: 2px;
+        border-color: unauthorized ? #F59E0B : (show_allow ? #38BDF8 : #334155);
+
+        Text {
+            x: 10px;
+            y: 8px;
+            text: "Phone screen";
+            color: #64748B;
+            font-size: 8.5px;
+        }
+
+        // Animated "Allow USB debugging?" popup inside phone
+        Rectangle {
+            x: 8px;
+            y: 26px;
+            width: 112px;
+            height: 72px;
+            border-radius: 8px;
+            background: #1A2234;
+            border-width: 1px;
+            border-color: show_allow ? (unauthorized ? #F59E0B : #3B82F6) : #242B3D;
+            opacity: show_allow ? 1.0 : 0.35;
+
+            Text {
+                x: 8px;
+                y: 7px;
+                width: 96px;
+                text: "Allow USB debugging?";
+                color: #F8FAFC;
+                font-size: 9px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                x: 8px;
+                y: 24px;
+                text: "☑ Always allow";
+                color: #93C5FD;
+                font-size: 8.5px;
+            }
+
+            Rectangle {
+                x: 56px;
+                y: 44px;
+                width: 48px;
+                height: 20px;
+                border-radius: 5px;
+                background: unauthorized ? #D97706 : #2563EB;
+                border-width: 1.5px;
+                border-color: #FFFFFF;
+                opacity: 0.7 + 0.3 * pulse;
+
+                Text {
+                    text: "Allow";
+                    color: #FFFFFF;
+                    font-size: 9px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// ── Animated OOBE Illustration 4: Connected Success Celebration ────
+component ConnectedAnim inherits Rectangle {
+    height: 112px;
+    border-radius: 12px;
+    background: #102119;
+    border-width: 1px;
+    border-color: #166534;
+    clip: true;
+
+    property <float> p: Math.mod(animation-tick() / 1ms, 2000) / 2000.0;
+
+    // Expanding emerald halo ring
+    Rectangle {
+        x: parent.width / 2 - (26px + 26px * p);
+        y: parent.height / 2 - (26px + 26px * p);
+        width: (26px + 26px * p) * 2;
+        height: (26px + 26px * p) * 2;
+        border-radius: 26px + 26px * p;
+        border-width: 2px;
+        border-color: #22C55E;
+        background: transparent;
+        opacity: Math.max(0.0, 0.85 - p);
+    }
+
+    // Crisp center checkmark circle
+    Rectangle {
+        x: parent.width / 2 - 28px;
+        y: parent.height / 2 - 28px;
+        width: 56px;
+        height: 56px;
+        border-radius: 28px;
+        background: #16A34A;
+        border-width: 2px;
+        border-color: #86EFAC;
+
+        Text {
+            text: "✓";
+            color: #FFFFFF;
+            font-size: 28px;
+            font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -250,27 +865,37 @@ component AppCard inherits Rectangle {
 export component DockWindow inherits Window {
     title: "Virtual Stream — Settings";
     icon: brand_logo;
-    preferred-width: 460px;
-    preferred-height: 600px;
-    min-width: 420px;
-    min-height: 500px;
+    preferred-width: 500px;
+    preferred-height: 640px;
+    min-width: 460px;
+    min-height: 560px;
     background: #111318;
 
-    // 0 = Settings, 1 = Wireless / Pair, 2 = Pop-out Apps, 3 = About & Licenses
+    // 0 = Settings, 1 = Setup / Pair Wizard, 2 = Pop-out Apps, 3 = About & Licenses
     in-out property <int> active_tab: 0;
     in-out property <image> brand_logo;
     in-out property <bool> has_brand_logo: false;
     in-out property <string> app_version: "0.1.0";
 
+    // Windows OOBE-style Guided Setup Wizard state:
+    // 0 = Install ADB Driver (only when missing), 1 = Turn On Developer Options,
+    // 2 = Turn On Debugging, 3 = Connect Phone (USB / Wi-Fi QR / Hotspot), 4 = Connected!
+    in-out property <int> wizard_step: 1;
+    // 0 = USB Cable (Easiest), 1 = Wi-Fi QR Code, 2 = Hotspot Wireless
+    in-out property <int> connect_mode: 0;
+    in-out property <bool> device_unauthorized: false;
+    in-out property <bool> device_is_wireless: false;
+
     // Microsoft Store compliant ADB onboarding state
     in-out property <bool> adb_available: true;
     in-out property <bool> adb_downloading: false;
-    in-out property <string> adb_path_display: "Detecting...";
+    in-out property <float> adb_download_progress: 0.0;
+    in-out property <string> adb_path_display: "Ready";
     in-out property <string> adb_download_status: "";
     in-out property <string> ffmpeg_override_path: "";
 
-    in-out property <string> device_name: "Searching for phone...";
-    in-out property <string> device_detail: "Connect USB or Wireless debugging";
+    in-out property <string> device_name: "Virtual Stream";
+    in-out property <string> device_detail: "Follow the quick setup guide to connect your phone";
     in-out property <bool> device_connected: false;
     in-out property <bool> loading_apps: false;
     in-out property <string> status_text: "Ready";
@@ -297,10 +922,10 @@ export component DockWindow inherits Window {
 
     // Pairing & Hotspot TCP 5555 state
     in-out property <string> tcpip_endpoint: "";
-    in-out property <string> tcpip_status: "Plug in USB once, then click Enable Wireless (5555) to use over your mobile hotspot or Wi-Fi.";
+    in-out property <string> tcpip_status: "Plug in USB once, tap Enable Wireless below, then unplug your cable.";
     in-out property <image> qr_image;
     in-out property <bool> has_qr: false;
-    in-out property <string> pairing_status: "Open Settings → Developer options → Wireless debugging → Pair device with QR code";
+    in-out property <string> pairing_status: "Point your phone camera at this QR code to pair automatically.";
     in-out property <string> manual_endpoint: "";
     in-out property <string> manual_code: "";
 
@@ -340,7 +965,6 @@ export component DockWindow inherits Window {
                 spacing: 10px;
                 alignment: start;
 
-                // UnstableVS Brand Logo Badge with live connection status dot
                 Rectangle {
                     width: 36px;
                     height: 36px;
@@ -368,7 +992,8 @@ export component DockWindow inherits Window {
                             width: 7px;
                             height: 7px;
                             border-radius: 4px;
-                            background: device_connected ? #22C55E : #F59E0B;
+                            background: device_connected ? #22C55E : (device_unauthorized ? #F59E0B : #60A5FA);
+                            animate background { duration: 200ms; }
                         }
                     }
                 }
@@ -398,7 +1023,7 @@ export component DockWindow inherits Window {
                     }
                     Text {
                         text: device_detail;
-                        color: #9CA3AF;
+                        color: device_unauthorized ? #FBBF24 : #9CA3AF;
                         font-size: 11px;
                     }
                 }
@@ -407,6 +1032,7 @@ export component DockWindow inherits Window {
             ActionBtn {
                 label: "Open Phone";
                 accent: device_connected;
+                enabled: device_connected;
                 clicked => { root.launch_phone_screen(); }
             }
         }
@@ -425,12 +1051,18 @@ export component DockWindow inherits Window {
             }
             SegBtn {
                 horizontal-stretch: 1;
-                label: "Wireless";
+                label: "Connect";
                 selected: active_tab == 1;
                 clicked => {
                     active_tab = 1;
+                    if !adb_available {
+                        wizard_step = 0;
+                    } else if device_connected {
+                        wizard_step = 4;
+                    } else if wizard_step == 0 || wizard_step == 4 {
+                        wizard_step = 1;
+                    }
                     root.tab_changed(1);
-                    root.start_qr_pairing();
                 }
             }
             SegBtn {
@@ -453,75 +1085,6 @@ export component DockWindow inherits Window {
             }
         }
 
-        // ── First-Run Consent Banner (shown only when adb.exe is not yet installed) ──
-        if !adb_available && active_tab != 3: Rectangle {
-            border-radius: 12px;
-            background: #182032;
-            border-width: 1px;
-            border-color: #3B82F6;
-
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
-
-                Text {
-                    text: "One-Time Setup: Android Platform-Tools (ADB)";
-                    color: #F9FAFB;
-                    font-size: 12.5px;
-                    font-weight: 700;
-                }
-
-                Text {
-                    text: "Virtual Stream uses Google's official Android SDK Platform-Tools to connect over USB or local Wi-Fi. By downloading, you agree to the Android SDK License Agreement and fetch directly from dl.google.com.";
-                    color: #CBD5E1;
-                    font-size: 10.5px;
-                    wrap: word-wrap;
-                }
-
-                if adb_download_status != "": Text {
-                    text: adb_download_status;
-                    color: #93C5FD;
-                    font-size: 10.5px;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    ActionBtn {
-                        horizontal-stretch: 2;
-                        label: adb_downloading ? "Downloading from Google..." : "Download Official ADB (~7 MB)";
-                        accent: true;
-                        clicked => {
-                            if !adb_downloading {
-                                root.download_official_adb();
-                            }
-                        }
-                    }
-                    ActionBtn {
-                        horizontal-stretch: 1;
-                        label: "Locate adb.exe";
-                        clicked => { root.browse_adb_binary(); }
-                    }
-                }
-
-                HorizontalLayout {
-                    alignment: end;
-                    TouchArea {
-                        height: 18px;
-                        mouse-cursor: pointer;
-                        clicked => { root.open_url("https://developer.android.com/studio/terms"); }
-                        Text {
-                            text: "Review Android SDK License Agreement ↗";
-                            color: #60A5FA;
-                            font-size: 10px;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-            }
-        }
-
         // ── TAB 0: Stream Settings ───────────────────────────────────
         if active_tab == 0: ScrollView {
             vertical-stretch: 1;
@@ -529,7 +1092,6 @@ export component DockWindow inherits Window {
                 spacing: 8px;
                 padding-right: 4px;
 
-                // Resolution preset
                 Rectangle {
                     height: 46px;
                     border-radius: 10px;
@@ -556,7 +1118,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Video Codec
                 Rectangle {
                     height: 46px;
                     border-radius: 10px;
@@ -583,7 +1144,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Bitrate
                 Rectangle {
                     height: 46px;
                     border-radius: 10px;
@@ -612,7 +1172,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Max FPS
                 Rectangle {
                     height: 46px;
                     border-radius: 10px;
@@ -639,7 +1198,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Video Pacing (PTS-Accurate Smooth Video vs Low Latency)
                 Rectangle {
                     height: 46px;
                     border-radius: 10px;
@@ -674,7 +1232,7 @@ export component DockWindow inherits Window {
 
                 ToggleRow {
                     title: "Phone Audio on PC Speakers";
-                    subtitle: "Stream Android Opus audio directly to Windows WASAPI";
+                    subtitle: "Route Android sound directly to laptop speakers & mute the phone";
                     checked <=> audio_enabled;
                 }
 
@@ -717,150 +1275,615 @@ export component DockWindow inherits Window {
             }
         }
 
-        // ── TAB 1: Wireless (Hotspot TCP 5555 + TLS QR Pairing) ──────
-        if active_tab == 1: ScrollView {
+        // ── TAB 1: Windows 11 OOBE-Style Animated Pairing Wizard ─────
+        if active_tab == 1: VerticalLayout {
             vertical-stretch: 1;
-            VerticalLayout {
-                spacing: 10px;
-                padding-right: 4px;
+            spacing: 10px;
 
-                // Card 1: Mobile Hotspot / Wi-Fi TCP 5555
-                Rectangle {
-                    border-radius: 12px;
-                    background: #171921;
-                    border-width: 1px;
-                    border-color: #2B3B5C;
+            // Smooth Animated Progress Rail
+            Rectangle {
+                height: 44px;
+                border-radius: 10px;
+                background: #171921;
+                border-width: 1px;
+                border-color: #242836;
 
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 8px;
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 7px;
 
+                    HorizontalLayout {
+                        alignment: space-between;
                         Text {
-                            text: "Hotspot / Wi-Fi Wireless (ADB TCP 5555)";
-                            color: #F9FAFB;
-                            font-size: 13px;
+                            text: wizard_step == 0 ? "Setup · Install Connection Driver"
+                                : wizard_step == 1 ? "Step 1 of 3 · Turn On Developer Options"
+                                : wizard_step == 2 ? "Step 2 of 3 · Turn On Debugging"
+                                : wizard_step == 3 ? "Step 3 of 3 · Connect to This PC"
+                                : "All Set · Phone Connected";
+                            color: wizard_step == 4 ? #86EFAC : #E5E7EB;
+                            font-size: 11.5px;
                             font-weight: 700;
                         }
 
-                        Text {
-                            text: tcpip_status;
-                            color: #9CA3AF;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                        }
-
-                        HorizontalLayout {
+                        // Clickable quick-jump step dots (steps 1..3)
+                        if adb_available && wizard_step < 4: HorizontalLayout {
                             spacing: 6px;
-                            ActionBtn {
-                                horizontal-stretch: 2;
-                                label: "Enable Wireless (5555)";
-                                accent: true;
-                                clicked => { root.enable_tcpip_5555(); }
-                            }
-                            ActionBtn {
-                                horizontal-stretch: 1;
-                                label: "USB Only";
-                                clicked => { root.disable_tcpip_usb(); }
-                            }
-                        }
+                            alignment: end;
+                            for step_idx in [1, 2, 3]: Rectangle {
+                                width: wizard_step == step_idx ? 22px : 10px;
+                                height: 10px;
+                                y: 3px;
+                                border-radius: 5px;
+                                background: wizard_step == step_idx ? #3B82F6 : (wizard_step > step_idx ? #22C55E : #334155);
+                                animate width, background { duration: 220ms; easing: ease-out; }
 
-                        HorizontalLayout {
-                            spacing: 6px;
-                            LineEdit {
-                                placeholder-text: "Phone IP:5555 (auto-detected)";
-                                text <=> tcpip_endpoint;
-                                horizontal-stretch: 2;
-                            }
-                            ActionBtn {
-                                label: "Connect";
-                                min-width: 72px;
-                                clicked => { root.connect_tcpip(tcpip_endpoint); }
-                            }
-                        }
-
-                        Text {
-                            text: "Persists after unplugging USB until phone reboot. Safe on your private WPA2/WPA3 hotspot; switch to USB Only on public Wi-Fi.";
-                            color: #6B7280;
-                            font-size: 10px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-
-                // Card 2: Android 11+ Wireless Debugging (TLS QR / Code)
-                Rectangle {
-                    border-radius: 12px;
-                    background: #171921;
-                    border-width: 1px;
-                    border-color: #242836;
-
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 10px;
-                        alignment: center;
-
-                        Text {
-                            text: "Android 11+ Wireless Debugging (Home Wi-Fi TLS)";
-                            color: #F9FAFB;
-                            font-size: 13px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-
-                        Text {
-                            text: pairing_status;
-                            color: #9CA3AF;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                            horizontal-alignment: center;
-                        }
-
-                        HorizontalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 176px;
-                                height: 176px;
-                                border-radius: 10px;
-                                background: #FFFFFF;
-
-                                if has_qr: Image {
-                                    x: 8px;
-                                    y: 8px;
-                                    width: 160px;
-                                    height: 160px;
-                                    source: qr_image;
-                                    image-fit: contain;
-                                    image-rendering: pixelated;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        wizard_step = step_idx;
+                                        if step_idx == 3 && connect_mode == 1 {
+                                            root.start_qr_pairing();
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
 
-                        HorizontalLayout {
-                            spacing: 6px;
-                            LineEdit {
-                                placeholder-text: "IP:PORT";
-                                text <=> manual_endpoint;
-                                horizontal-stretch: 2;
+                    // Smooth sliding progress bar
+                    Rectangle {
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: #222736;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * (
+                                wizard_step == 0 ? 0.12
+                                : wizard_step == 1 ? 0.33
+                                : wizard_step == 2 ? 0.66
+                                : wizard_step == 3 ? 0.90
+                                : 1.0
+                            );
+                            border-radius: 2.5px;
+                            background: wizard_step == 4 ? #22C55E : #3B82F6;
+
+                            animate width, background { duration: 280ms; easing: ease-out; }
+                        }
+                    }
+                }
+            }
+
+            // Main Wizard Card Area
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 10px;
+                    padding-right: 2px;
+
+                    // ── STEP 0: One-Time ADB Connection Driver ───────
+                    if wizard_step == 0: Rectangle {
+                        border-radius: 14px;
+                        background: #171921;
+                        border-width: 1px;
+                        border-color: #2B3B5C;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            DriverSetupAnim {}
+
+                            Text {
+                                text: "Let's get your PC ready";
+                                color: #F9FAFB;
+                                font-size: 16px;
+                                font-weight: 700;
                             }
-                            LineEdit {
-                                placeholder-text: "6-digit code";
-                                text <=> manual_code;
-                                horizontal-stretch: 1;
+
+                            Text {
+                                text: "Virtual Stream connects to your Android phone using Google's official Android Platform-Tools (~7 MB). Click below to install it once — everything stays 100% local on your PC afterwards.";
+                                color: #CBD5E1;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
                             }
+
+                            if adb_downloading: VerticalLayout {
+                                spacing: 5px;
+                                Rectangle {
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: #222736;
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        height: parent.height;
+                                        width: parent.width * Math.max(0.06, Math.min(1.0, adb_download_progress));
+                                        border-radius: 3.5px;
+                                        background: #38BDF8;
+                                        animate width { duration: 150ms; easing: ease-out; }
+                                    }
+                                }
+                            }
+
+                            if adb_download_status != "": Text {
+                                text: adb_download_status;
+                                color: #93C5FD;
+                                font-size: 11px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+
                             ActionBtn {
-                                label: "Pair";
+                                label: adb_downloading ? "Installing from Google..." : "Install Connection Driver (~7 MB)";
                                 accent: true;
-                                min-width: 60px;
-                                clicked => { root.manual_pair(manual_endpoint, manual_code); }
+                                enabled: !adb_downloading;
+                                clicked => { root.download_official_adb(); }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                TouchArea {
+                                    height: 22px;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.browse_adb_binary(); }
+                                    Text {
+                                        text: "Already have adb.exe? Locate it";
+                                        color: #93C5FD;
+                                        font-size: 10.5px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    height: 22px;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open_url("https://developer.android.com/studio/terms"); }
+                                    Text {
+                                        text: "Android SDK Terms ↗";
+                                        color: #6B7280;
+                                        font-size: 10.5px;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
+                    }
 
-                        Text {
-                            text: "realme UI / ColorOS: turn on 'Disable permission monitoring' in Developer options.";
-                            color: #FBBF24;
-                            font-size: 10px;
-                            wrap: word-wrap;
-                            horizontal-alignment: center;
+                    // ── STEP 1: Turn On Developer Options ────────────
+                    if wizard_step == 1: Rectangle {
+                        border-radius: 14px;
+                        background: #171921;
+                        border-width: 1px;
+                        border-color: #242836;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            DevOptionsAnim {}
+
+                            Text {
+                                text: "Turn on Developer options on your phone";
+                                color: #F9FAFB;
+                                font-size: 15px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+
+                            StepItem {
+                                num: "1";
+                                headline: "Open Settings → About phone";
+                                detail: "On realme, OPPO, or OnePlus: tap About device → Version. On Samsung: About phone → Software information.";
+                            }
+
+                            StepItem {
+                                num: "2";
+                                headline: "Tap \"Build number\" 7 times";
+                                detail: "Keep tapping quickly until you see \"You are now a developer!\" (enter your phone PIN if asked).";
+                            }
+
+                            HorizontalLayout {
+                                padding-top: 6px;
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                ActionBtn {
+                                    label: "Already Done · Skip";
+                                    clicked => { wizard_step = 3; }
+                                }
+                                ActionBtn {
+                                    horizontal-stretch: 1;
+                                    label: "I've Done This →";
+                                    accent: true;
+                                    clicked => { wizard_step = 2; }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── STEP 2: Turn On USB / Wireless Debugging ─────
+                    if wizard_step == 2: Rectangle {
+                        border-radius: 14px;
+                        background: #171921;
+                        border-width: 1px;
+                        border-color: #242836;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            DebugToggleAnim {}
+
+                            Text {
+                                text: "Turn on USB or Wireless debugging";
+                                color: #F9FAFB;
+                                font-size: 15px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+
+                            StepItem {
+                                num: "1";
+                                headline: "Open Settings → System → Developer options";
+                                detail: "On realme / Xiaomi / OPPO: look under Additional settings → Developer options.";
+                            }
+
+                            StepItem {
+                                num: "2";
+                                headline: "Turn ON \"USB debugging\"";
+                                detail: "Tap OK if your phone asks to confirm. This enables fast cable & hotspot streaming.";
+                            }
+
+                            StepItem {
+                                num: "3";
+                                headline: "Want Wi-Fi without a cable? Turn ON \"Wireless debugging\"";
+                                detail: "You can pair over home Wi-Fi with a QR code in the next step.";
+                            }
+
+                            Rectangle {
+                                border-radius: 8px;
+                                background: #221C11;
+                                border-width: 1px;
+                                border-color: #523E18;
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    Text {
+                                        text: "realme / OPPO / OnePlus tip: scroll to the bottom of Developer options and turn ON \"Disable permission monitoring\".";
+                                        color: #FBBF24;
+                                        font-size: 10px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-top: 4px;
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                ActionBtn {
+                                    label: "← Back";
+                                    clicked => { wizard_step = 1; }
+                                }
+                                ActionBtn {
+                                    horizontal-stretch: 1;
+                                    label: "Next: Connect Phone →";
+                                    accent: true;
+                                    clicked => {
+                                        wizard_step = 3;
+                                        if connect_mode == 1 {
+                                            root.start_qr_pairing();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── STEP 3: Connect Phone (USB / Wi-Fi QR / Hotspot) ──
+                    if wizard_step == 3: Rectangle {
+                        border-radius: 14px;
+                        background: #171921;
+                        border-width: 1px;
+                        border-color: device_unauthorized ? #F59E0B : #242836;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            // Connection method selector
+                            HorizontalLayout {
+                                spacing: 5px;
+                                SegBtn {
+                                    horizontal-stretch: 1;
+                                    label: "USB Cable (Easiest)";
+                                    selected: connect_mode == 0;
+                                    clicked => { connect_mode = 0; }
+                                }
+                                SegBtn {
+                                    horizontal-stretch: 1;
+                                    label: "Wi-Fi QR Code";
+                                    selected: connect_mode == 1;
+                                    clicked => {
+                                        connect_mode = 1;
+                                        root.start_qr_pairing();
+                                    }
+                                }
+                                SegBtn {
+                                    horizontal-stretch: 1;
+                                    label: "Hotspot";
+                                    selected: connect_mode == 2;
+                                    clicked => { connect_mode = 2; }
+                                }
+                            }
+
+                            // ── Mode 0: USB Cable ────────────────────
+                            if connect_mode == 0: VerticalLayout {
+                                spacing: 10px;
+
+                                UsbPlugAnim { unauthorized: device_unauthorized; }
+
+                                if device_unauthorized: Rectangle {
+                                    border-radius: 9px;
+                                    background: #2C210F;
+                                    border-width: 1px;
+                                    border-color: #F59E0B;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Phone detected! Check your phone screen now";
+                                            color: #FDE68A;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            text: "Unlock your phone, check \"Always allow from this computer\", and tap Allow.";
+                                            color: #FBBF24;
+                                            font-size: 10.5px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if !device_unauthorized: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Plug your phone into this PC";
+                                        color: #F9FAFB;
+                                        font-size: 14.5px;
+                                        font-weight: 700;
+                                    }
+                                    StepItem {
+                                        num: "1";
+                                        headline: "Connect with a USB data cable";
+                                        detail: "Use a cable that supports file transfer (not a charge-only cable).";
+                                    }
+                                    StepItem {
+                                        num: "2";
+                                        headline: "Tap \"Always allow\" → \"Allow\" on your phone";
+                                        detail: "Virtual Stream detects your phone automatically and opens immediately.";
+                                    }
+                                }
+                            }
+
+                            // ── Mode 1: Wi-Fi QR Code (No Cable) ─────
+                            if connect_mode == 1: VerticalLayout {
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: start;
+
+                                    Rectangle {
+                                        width: 148px;
+                                        height: 148px;
+                                        border-radius: 10px;
+                                        background: #FFFFFF;
+
+                                        if has_qr: Image {
+                                            x: 6px;
+                                            y: 6px;
+                                            width: 136px;
+                                            height: 136px;
+                                            source: qr_image;
+                                            image-fit: contain;
+                                            image-rendering: pixelated;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 7px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "Scan on your phone";
+                                            color: #F9FAFB;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                        }
+                                        StepItem {
+                                            num: "1";
+                                            headline: "Join the same Wi-Fi";
+                                            detail: "";
+                                        }
+                                        StepItem {
+                                            num: "2";
+                                            headline: "Open Wireless debugging";
+                                            detail: "";
+                                        }
+                                        StepItem {
+                                            num: "3";
+                                            headline: "Tap Pair with QR code";
+                                            detail: "";
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: pairing_status;
+                                    color: #93C5FD;
+                                    font-size: 10.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                // Manual 6-digit pairing fallback
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    LineEdit {
+                                        placeholder-text: "IP:PORT (manual)";
+                                        text <=> manual_endpoint;
+                                        horizontal-stretch: 2;
+                                    }
+                                    LineEdit {
+                                        placeholder-text: "6-digit code";
+                                        text <=> manual_code;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ActionBtn {
+                                        label: "Pair";
+                                        accent: true;
+                                        min-width: 58px;
+                                        clicked => { root.manual_pair(manual_endpoint, manual_code); }
+                                    }
+                                }
+                            }
+
+                            // ── Mode 2: Mobile Hotspot / Wi-Fi TCP 5555 ──
+                            if connect_mode == 2: VerticalLayout {
+                                spacing: 9px;
+
+                                Text {
+                                    text: "Wireless over Mobile Hotspot (No Router Needed)";
+                                    color: #F9FAFB;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                }
+                                StepItem {
+                                    num: "1";
+                                    headline: "Turn on your phone's Mobile Hotspot & connect this PC";
+                                    detail: "";
+                                }
+                                StepItem {
+                                    num: "2";
+                                    headline: "Plug USB in once & click Enable Wireless below";
+                                    detail: "After it connects, unplug the cable — stays wireless until phone reboot.";
+                                }
+
+                                Text {
+                                    text: tcpip_status;
+                                    color: #93C5FD;
+                                    font-size: 10.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    ActionBtn {
+                                        horizontal-stretch: 2;
+                                        label: "Enable Wireless (5555)";
+                                        accent: true;
+                                        clicked => { root.enable_tcpip_5555(); }
+                                    }
+                                    ActionBtn {
+                                        horizontal-stretch: 1;
+                                        label: "USB Only";
+                                        clicked => { root.disable_tcpip_usb(); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    LineEdit {
+                                        placeholder-text: "Phone IP:5555 (auto-detected)";
+                                        text <=> tcpip_endpoint;
+                                        horizontal-stretch: 2;
+                                    }
+                                    ActionBtn {
+                                        label: "Connect";
+                                        min-width: 72px;
+                                        clicked => { root.connect_tcpip(tcpip_endpoint); }
+                                    }
+                                }
+                            }
+
+                            // Wizard Back Navigation
+                            HorizontalLayout {
+                                padding-top: 2px;
+                                alignment: space-between;
+                                ActionBtn {
+                                    label: "← Back to Steps";
+                                    clicked => { wizard_step = 2; }
+                                }
+                                Text {
+                                    text: "Listening automatically…";
+                                    color: #60A5FA;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // ── STEP 4: Connected Success Celebration ────────
+                    if wizard_step == 4: Rectangle {
+                        border-radius: 14px;
+                        background: #171921;
+                        border-width: 1px;
+                        border-color: #166534;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            ConnectedAnim {}
+
+                            Text {
+                                text: "You're connected to " + device_name + "!";
+                                color: #F9FAFB;
+                                font-size: 16px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: device_detail;
+                                color: #86EFAC;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                            }
+
+                            ActionBtn {
+                                label: "Open Virtual Phone →";
+                                accent: true;
+                                clicked => { root.launch_phone_screen(); }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if !device_is_wireless: ActionBtn {
+                                    horizontal-stretch: 1;
+                                    label: "Go Wireless (Unplug Cable)";
+                                    clicked => {
+                                        connect_mode = 2;
+                                        wizard_step = 3;
+                                        root.enable_tcpip_5555();
+                                    }
+                                }
+                                ActionBtn {
+                                    horizontal-stretch: 1;
+                                    label: "Wireless / Setup Guide";
+                                    clicked => { wizard_step = 3; }
+                                }
+                            }
                         }
                     }
                 }
@@ -948,7 +1971,6 @@ export component DockWindow inherits Window {
                 spacing: 8px;
                 padding-right: 4px;
 
-                // App Identity
                 Rectangle {
                     border-radius: 12px;
                     background: #171921;
@@ -972,7 +1994,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Local-First Privacy Policy
                 Rectangle {
                     border-radius: 12px;
                     background: #171921;
@@ -1009,7 +2030,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Android Platform-Tools (ADB)
                 Rectangle {
                     border-radius: 12px;
                     background: #171921;
@@ -1019,33 +2039,26 @@ export component DockWindow inherits Window {
                         padding: 12px;
                         spacing: 8px;
                         Text {
-                            text: "Android SDK Platform-Tools (ADB)";
+                            text: "Android Connection Driver (ADB)";
                             color: #F9FAFB;
                             font-size: 12.5px;
                             font-weight: 700;
                         }
                         Text {
-                            text: "Active binary: " + adb_path_display;
+                            text: adb_available ? ("Ready · " + adb_path_display) : "Not installed yet — use the Connect tab to set up.";
                             color: #9CA3AF;
                             font-size: 10px;
                             wrap: word-wrap;
                         }
-                        if adb_download_status != "": Text {
-                            text: adb_download_status;
-                            color: #93C5FD;
-                            font-size: 10.5px;
-                            wrap: word-wrap;
-                        }
                         HorizontalLayout {
                             spacing: 6px;
-                            ActionBtn {
+                            if !adb_available: ActionBtn {
                                 horizontal-stretch: 1;
-                                label: adb_downloading ? "Downloading..." : "Download Official ADB";
-                                accent: !adb_available;
+                                label: "Run Setup Guide";
+                                accent: true;
                                 clicked => {
-                                    if !adb_downloading {
-                                        root.download_official_adb();
-                                    }
+                                    wizard_step = 0;
+                                    active_tab = 1;
                                 }
                             }
                             ActionBtn {
@@ -1057,7 +2070,6 @@ export component DockWindow inherits Window {
                     }
                 }
 
-                // Open-Source Attribution & LGPL Compliance
                 Rectangle {
                     border-radius: 12px;
                     background: #171921;

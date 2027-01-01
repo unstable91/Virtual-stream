@@ -83,7 +83,7 @@ component PrimaryBtn inherits Rectangle {
 }
 
 export component InstallerWindow inherits Window {
-    title: "UnstableVS Setup";
+    title: "Virtual Stream Setup";
     icon: brand_logo;
     width: 460px;
     height: 432px;
@@ -102,7 +102,7 @@ export component InstallerWindow inherits Window {
     // 0 = Ready, 1 = Working, 2 = Installed, 3 = Uninstalled, 4 = Error
     in-out property <int> stage: 0;
     in-out property <float> progress: 0.0;
-    in-out property <string> status_text: "Ready to install UnstableVS on your PC.";
+    in-out property <string> status_text: "Ready to install Virtual Stream on your PC.";
 
     callback start_install();
     callback start_uninstall();
@@ -137,14 +137,14 @@ export component InstallerWindow inherits Window {
                 alignment: center;
 
                 Text {
-                    text: "UnstableVS Setup";
+                    text: "Virtual Stream Setup";
                     color: #F9FAFB;
                     font-size: 20px;
                     font-weight: 700;
                 }
 
                 Text {
-                    text: "Native Android-to-Windows 11 Virtual Phone  ·  " + version_text;
+                    text: "Mirror & Control Phone on Windows 11  ·  " + version_text;
                     color: #9CA3AF;
                     font-size: 11.5px;
                 }
@@ -186,7 +186,7 @@ export component InstallerWindow inherits Window {
             spacing: 7px;
 
             CheckRow {
-                label: "Create Desktop shortcut (UnstableVS)";
+                label: "Create Desktop shortcut (Virtual Stream)";
                 checked <=> create_desktop_shortcut;
                 enabled: stage == 0;
             }
@@ -196,7 +196,7 @@ export component InstallerWindow inherits Window {
                 enabled: stage == 0;
             }
             CheckRow {
-                label: "Launch UnstableVS when setup finishes";
+                label: "Launch Virtual Stream when setup finishes";
                 checked <=> launch_after;
                 enabled: stage == 0;
             }
@@ -246,7 +246,7 @@ export component InstallerWindow inherits Window {
 
             if stage == 0: PrimaryBtn {
                 horizontal-stretch: 2;
-                label: already_installed ? "Update / Reinstall UnstableVS" : "Install UnstableVS";
+                label: already_installed ? "Reinstall Virtual Stream" : "Install Virtual Stream";
                 accent: true;
                 clicked => { root.start_install(); }
             }
@@ -259,7 +259,7 @@ export component InstallerWindow inherits Window {
 
             if stage == 2: PrimaryBtn {
                 horizontal-stretch: 2;
-                label: "Launch UnstableVS";
+                label: "Launch Virtual Stream";
                 accent: true;
                 clicked => { root.launch_app(); }
             }
