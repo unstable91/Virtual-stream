@@ -1,14 +1,15 @@
-# Privacy Policy — UnstableVS
+# Privacy Policy — Virtual Stream (UnstableVS)
 
 **Effective Date:** January 1, 2027  
+**App Name:** Virtual Stream — Mirror & Control Phone (UnstableVS)  
 **Publisher:** Rupesh Ranjan  
 **Contact:** rupeshranjan.off@gmail.com  
 
 ## 1. Summary
 
-UnstableVS is a **local-first** Windows 11 desktop application for streaming and interacting with your personal Android device over USB or your local Wi-Fi/hotspot network.
+**Virtual Stream** is a **local-first** Windows 11 desktop application for mirroring and controlling your personal Android device over USB or your local Wi-Fi/hotspot network.
 
-**UnstableVS does not collect, store, sell, or transmit your personal data to any external server.**
+**Virtual Stream does not collect, store, sell, or transmit your personal data to any external server.**
 
 ## 2. Data Handled Strictly Locally
 

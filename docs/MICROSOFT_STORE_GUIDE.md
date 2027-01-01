@@ -1,6 +1,6 @@
-# Publishing & Selling UnstableVS on the Microsoft Store
+# Publishing & Selling Virtual Stream on the Microsoft Store
 
-This guide walks through registering on Microsoft Partner Center, building the Store-ready `.msix` package, passing the Windows App Certification Kit (WACK), and submitting UnstableVS without violating any Microsoft Store or open-source license policy.
+This guide walks through registering on Microsoft Partner Center, building the Store-ready `.msix` package, passing the Windows App Certification Kit (WACK), and submitting **Virtual Stream — Mirror & Control Phone** without violating any Microsoft Store or open-source license policy.
 
 ---
 
@@ -30,9 +30,9 @@ Every technical and legal requirement for selling on the Microsoft Store is alre
 
 1. Sign up as an **Individual Developer** at https://partner.microsoft.com/dashboard (free for individual developers; complete identity verification and payout/tax profile to enable paid apps).
 2. Go to **Apps and games → New product → MSIX or PWA app**.
-3. Reserve your app name (e.g. `UnstableVS`).
+3. Reserve your app name: **`Virtual Stream — Mirror & Control Phone`**.
 4. Open **Product management → Product Identity** and note the exact three values assigned by Microsoft:
-   - `Package/Identity/Name` (e.g. `12345RupeshRanjan.UnstableVS`)
+   - `Package/Identity/Name` (e.g. `12345RupeshRanjan.VirtualStream`)
    - `Package/Identity/Publisher` (e.g. `CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`)
    - `Package/Properties/PublisherDisplayName` (e.g. `Rupesh Ranjan`)
 
@@ -47,10 +47,11 @@ Run from PowerShell in the repo root using your exact Partner Center values:
     -IdentityName "YOUR_PARTNER_CENTER_IDENTITY_NAME" `
     -Publisher "CN=YOUR_PARTNER_CENTER_PUBLISHER_GUID" `
     -PublisherDisplayName "Rupesh Ranjan" `
-    -DisplayName "UnstableVS"
+    -DisplayName "Virtual Stream — Mirror & Control Phone" `
+    -ShortName "Virtual Stream"
 ```
 
-This builds `dist\UnstableVS_<version>_x64.msix` (unsigned — **do NOT pass `-TestSign` for Partner Center upload**, because Microsoft Store signs MSIX packages automatically on ingestion).
+This builds `dist\VirtualStream_<version>_x64.msix` (unsigned — **do NOT pass `-TestSign` for Partner Center upload**, because Microsoft Store signs MSIX packages automatically on ingestion).
 
 ### Optional: Local WACK Validation Before Upload
 
@@ -75,10 +76,10 @@ Then install the self-signed test certificate into `LocalMachine\TrustedPeople` 
 Paste into **Submission options → Notes for certification**:
 
 > **Why `runFullTrust` is required:**
-> UnstableVS is a native Rust/Win32 desktop application that renders hardware-accelerated Direct3D 11 (`D3D11VA`) video streams from the user's locally connected Android device, integrates native Win32 clipboard/OLE drag-and-drop continuity, and communicates with the local Android Debug Bridge (`adb.exe`) daemon over USB or local Wi-Fi.
+> Virtual Stream is a native Rust/Win32 desktop application that renders hardware-accelerated Direct3D 11 (`D3D11VA`) video streams from the user's locally connected Android device, integrates native Win32 clipboard/OLE drag-and-drop continuity, and communicates with the local Android Debug Bridge (`adb.exe`) daemon over USB or local Wi-Fi.
 >
 > **How to test without an Android phone:**
-> 1. Launch UnstableVS. If Android SDK Platform-Tools (`adb.exe`) are not present on the test machine, the app displays the "One-Time Setup: Android Platform-Tools (ADB)" onboarding panel with consent to download official Platform-Tools from Google (`dl.google.com`) or locate an existing `adb.exe`.
+> 1. Launch Virtual Stream. If Android SDK Platform-Tools (`adb.exe`) are not present on the test machine, the app displays the "One-Time Setup: Android Platform-Tools (ADB)" onboarding panel with consent to download official Platform-Tools from Google (`dl.google.com`) or locate an existing `adb.exe`.
 > 2. You can inspect all tabs (**Settings**, **Wireless**, **Apps**, **About**) and verify local-first privacy, license disclosures, and clean shutdown without connecting a phone.
 > 3. Live screen/app streaming requires an Android 11+ device connected over USB Debugging or Wireless Debugging on the same local network.
 

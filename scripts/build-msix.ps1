@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Builds a Microsoft Store–compliant MSIX package (`dist\UnstableVS_<ver>_x64.msix`).
+    Builds a Microsoft Store–compliant MSIX package (`dist\VirtualStream_<ver>_x64.msix`).
 .DESCRIPTION
     Packages `unstablevs.exe`, unmodified dynamically linked LGPL-3.0 FFmpeg DLLs,
     Store visual assets, `resources.pri`, Privacy Policy, and full license notices.
@@ -16,6 +16,8 @@
     Publisher Display Name from Microsoft Partner Center.
 .PARAMETER DisplayName
     App Display Name reserved in Microsoft Partner Center.
+.PARAMETER ShortName
+    Concise Start Menu / tile display name (`Virtual Stream`).
 .PARAMETER Version
     4-part MSIX version string (`Major.Minor.Build.Revision`). Defaults to `Cargo.toml` version + `.0`.
 .PARAMETER SkipCargoBuild
@@ -25,10 +27,11 @@
     DO NOT use `-TestSign` for the final Partner Center upload (Microsoft signs Store packages automatically).
 #>
 param(
-    [string]$IdentityName = "RupeshRanjan.UnstableVS",
+    [string]$IdentityName = "RupeshRanjan.VirtualStream",
     [string]$Publisher = "CN=RupeshRanjan",
     [string]$PublisherDisplayName = "Rupesh Ranjan",
-    [string]$DisplayName = "UnstableVS",
+    [string]$DisplayName = "Virtual Stream — Mirror & Control Phone",
+    [string]$ShortName = "Virtual Stream",
     [string]$Version = "",
     [switch]$SkipCargoBuild,
     [switch]$TestSign
@@ -135,6 +138,7 @@ $manifestXml = (Get-Content $tplPath -Raw) `
     -replace '\{\{PUBLISHER\}\}', [System.Security.SecurityElement]::Escape($Publisher) `
     -replace '\{\{PUBLISHER_DISPLAY_NAME\}\}', [System.Security.SecurityElement]::Escape($PublisherDisplayName) `
     -replace '\{\{DISPLAY_NAME\}\}', [System.Security.SecurityElement]::Escape($DisplayName) `
+    -replace '\{\{SHORT_NAME\}\}', [System.Security.SecurityElement]::Escape($ShortName) `
     -replace '\{\{VERSION\}\}', $Version
 [System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $manifestXml, (New-Object System.Text.UTF8Encoding($false)))
 
@@ -167,7 +171,7 @@ if (Test-Path $makePri) {
 Write-Host "[4/4] Packing MSIX archive with MakeAppx.exe..." -ForegroundColor Cyan
 $distDir = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$msixPath = Join-Path $distDir ("UnstableVS_{0}_x64.msix" -f $Version)
+$msixPath = Join-Path $distDir ("VirtualStream_{0}_x64.msix" -f $Version)
 if (Test-Path $msixPath) { Remove-Item $msixPath -Force }
 
 & $makeAppx pack /d $stageDir /p $msixPath /o

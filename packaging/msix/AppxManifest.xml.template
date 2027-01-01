@@ -36,14 +36,14 @@
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="{{DISPLAY_NAME}}"
-        Description="Stream your Android phone and apps into native Windows 11 windows over USB or local Wi-Fi while keeping your phone locked."
+        Description="Mirror and control your Android phone and apps in native Windows 11 windows over USB or local Wi-Fi while keeping your phone locked."
         BackgroundColor="#111318"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile
           Wide310x150Logo="Assets\Wide310x150Logo.png"
           Square310x310Logo="Assets\LargeTile.png"
-          ShortName="{{DISPLAY_NAME}}">
+          ShortName="{{SHORT_NAME}}">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
             <uap:ShowOn Tile="wide310x150Logo" />

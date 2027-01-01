@@ -69,12 +69,12 @@ BEGIN\r\n\
         BLOCK \"040904b0\"\r\n\
         BEGIN\r\n\
             VALUE \"CompanyName\", \"Rupesh Ranjan\"\r\n\
-            VALUE \"FileDescription\", \"UnstableVS - Android-to-Windows 11 Virtual Phone & Continuity\"\r\n\
+            VALUE \"FileDescription\", \"Virtual Stream - Mirror & Control Phone\"\r\n\
             VALUE \"FileVersion\", \"{major}.{minor}.{patch}.{build}\"\r\n\
             VALUE \"InternalName\", \"unstablevs.exe\"\r\n\
             VALUE \"LegalCopyright\", \"Copyright (C) 2026 Rupesh Ranjan\"\r\n\
             VALUE \"OriginalFilename\", \"unstablevs.exe\"\r\n\
-            VALUE \"ProductName\", \"UnstableVS\"\r\n\
+            VALUE \"ProductName\", \"Virtual Stream\"\r\n\
             VALUE \"ProductVersion\", \"{major}.{minor}.{patch}.{build}\"\r\n\
         END\r\n\
     END\r\n\

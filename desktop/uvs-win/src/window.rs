@@ -1356,9 +1356,9 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
         let logo_y = ((st.top_h - st.logo_px) / 2).max(1);
         blit_logo_bgra(hdc, logo_x, logo_y, st.logo_px, &st.logo_bgra);
 
-        // Crisp "UnstableVS" brand wordmark right next to the logo
+        // Crisp "Virtual Stream" brand wordmark right next to the logo
         let brand_left = logo_x + st.logo_px + st.scale(5);
-        let brand_w = st.scale(56);
+        let brand_w = st.scale(68);
         let max_text_right = (top_rects[0].left - st.scale(6)).max(brand_left);
         let old_font = SelectObject(hdc, st.brand_font.into());
         if brand_left + st.scale(24) < max_text_right {
@@ -1369,7 +1369,7 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
                 bottom: st.top_h - 1,
             };
             SetTextColor(hdc, COLORREF(0x00FF_F4EA));
-            let mut brand_wstr: Vec<u16> = "UnstableVS".encode_utf16().collect();
+            let mut brand_wstr: Vec<u16> = "Virtual Stream".encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
                 &mut brand_wstr,
@@ -1384,7 +1384,10 @@ unsafe fn paint_chrome(hwnd: HWND, st: &PerWindowState) {
             let display_detail = if drag_active {
                 "·  Drop files to share with Android...".to_string()
             } else {
-                let clean_title = st.title.replace(" (UnstableVS)", "");
+                let clean_title = st
+                    .title
+                    .replace(" (Virtual Stream)", "")
+                    .replace(" (UnstableVS)", "");
                 format!("·  {clean_title}")
             };
             let mut title_rc = RECT {

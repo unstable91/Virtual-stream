@@ -818,7 +818,7 @@ async fn run_window_session_inner(
                 "Phone Mirror".to_string()
             }
         });
-    let base_title = format!("{friendly} — {} (UnstableVS)", transport.device_name);
+    let base_title = format!("{friendly} — {} (Virtual Stream)", transport.device_name);
 
     let relaunch_command = opts.package.as_ref().and_then(|pkg| {
         std::env::current_exe()

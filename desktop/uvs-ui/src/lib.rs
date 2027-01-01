@@ -98,7 +98,7 @@ impl SystemTray {
         let open_item = MenuItem::new("Open App Dock", true, None);
         let phone_item = MenuItem::new("Open Phone Screen", true, None);
         let pair_item = MenuItem::new("Pair Android Phone...", true, None);
-        let quit_item = MenuItem::new("Quit UnstableVS", true, None);
+        let quit_item = MenuItem::new("Quit Virtual Stream", true, None);
 
         let open_id = open_item.id().0.clone();
         let phone_id = phone_item.id().0.clone();
@@ -113,7 +113,7 @@ impl SystemTray {
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("UnstableVS — Android Continuity")
+            .with_tooltip("Virtual Stream — Mirror & Control Phone")
             .with_icon(icon)
             .build()
             .map_err(|e| e.to_string())?;

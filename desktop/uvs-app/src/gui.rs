@@ -1130,7 +1130,7 @@ pub fn run_gui(adb: AdbClient) -> Result<()> {
                     }
                     UiUpdate::DeviceChanged(None) => {
                         d.set_device_connected(false);
-                        d.set_device_name(SharedString::from("UnstableVS"));
+                        d.set_device_name(SharedString::from("Virtual Stream"));
                         if d.get_adb_available() {
                             d.set_device_detail(SharedString::from(
                                 "Connect USB or scan QR code for Wireless Debugging",
